@@ -21,6 +21,9 @@ class Config:
     HASH_METHOD = os.getenv('HASH_METHOD')
     HASH_SALT_LENGTH = int(os.getenv('HASH_SALT_LENGTH'))
 
+    # Max upload limit: 100 MB
+    MAX_CONTENT_LENGTH = 100 * 1024 * 1024
+
     # Database Construction
     SQLALCHEMY_DATABASE_URI = URL.create(
         drivername="postgresql+psycopg",

@@ -1,8 +1,7 @@
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import (
     create_access_token,
-    create_refresh_token,
-    jwt_required
+    create_refresh_token
 )
 from app.core import db
 from app.models import User
@@ -47,15 +46,15 @@ def register():
 def login():
     data = request.get_json() or {}
 
-    username_or_email = data.get('username')
+    email = data.get('email')
     password = data.get('password')
 
-    if not username_or_email or not password:
-        return jsonify({"error": "Missing username or password"}), 400
+    if not email:
+        return jsonify({"error": "Missing email"}), 400
+    if not password:
+        return jsonify({"error": "Missing password"}), 400
 
-    user = User.query.filter(
-        (User.username == username_or_email) | (User.email == username_or_email)
-    ).first()
+    user = User.query.filter_by(email=email).first()
 
     if not user or not user.check_password(password):
         return jsonify({"error": "Invalid credentials"}), 401
@@ -72,11 +71,4 @@ def login():
             "username": user.username,
             "email": user.email
         }
-    }), 200
-
-@authentication_bp.route('/logout', methods=['POST'])
-@jwt_required()
-def logout():
-    return jsonify({
-        "message": "Successfully logged out."
     }), 200
