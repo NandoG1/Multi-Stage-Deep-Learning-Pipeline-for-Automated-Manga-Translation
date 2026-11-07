@@ -1,8 +1,10 @@
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 from sqlalchemy.orm import defer
 import pymupdf
+from PIL import Image
 from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.core import db
@@ -15,6 +17,24 @@ ALLOWED_UPLOAD_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 MAX_PAGE_COUNT = 100
 MAX_COVER_EDGE = 400
 MAX_READER_EDGE = 1800
+
+# YOLO settings.
+YOLO_IMAGE_SIZE = 1024
+YOLO_CONFIDENCE = 0.25
+YOLO_BATCH_SIZE = 4
+
+# FOR CHECKING
+DRAW_DETECTIONS = True
+DETECTION_COLORS = {
+    "body": (0.2, 0.5, 1.0),
+    "face": (0.5, 0.2, 0.3),
+    "text": (1.0, 0.1, 0.1),
+    "frame": (0.1, 0.7, 0.2),
+    "onomatopoeia": (1.0, 0.6, 0.0),
+}
+
+_yolo_model = None
+_yolo_lock = Lock()
 
 def is_allowed_file(filename, allowed_set):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in allowed_set
@@ -111,6 +131,76 @@ def populate_legacy_manga_metadata(manga):
     return True
 
 
+def run_yolo(images):
+    """Load the model once, then run it. The lock keeps concurrent requests from sharing it at the same time."""
+    global _yolo_model
+    with _yolo_lock:
+        if _yolo_model is None:
+            model_path = Path(current_app.config["YOLO_MODEL_PATH"])
+            if not model_path.is_file():
+                raise FileNotFoundError(f"YOLO model not found at {model_path}")
+            from ultralytics import YOLO
+            _yolo_model = YOLO(str(model_path))
+        return _yolo_model.predict(
+            images,
+            imgsz=YOLO_IMAGE_SIZE,
+            conf=YOLO_CONFIDENCE,
+            verbose=False,
+        )
+
+
+def detect_manga_pages(pdf_bytes):
+    document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        detections = []
+        for start in range(0, document.page_count, YOLO_BATCH_SIZE):
+            stop = min(start + YOLO_BATCH_SIZE, document.page_count)
+            images, scales = [], []
+            for page in document.pages(start, stop):
+                edge = max(page.rect.width, page.rect.height)
+                scale = MAX_READER_EDGE / edge if edge > 0 else 1
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                images.append(Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples))
+                scales.append(scale)
+
+            for result, scale in zip(run_yolo(images), scales):
+                boxes = result.boxes
+                detections.append([
+                    {
+                        "label": result.names[int(class_id)],
+                        "confidence": round(confidence, 3),
+                        "bbox": [round(value / scale, 2) for value in xyxy],
+                    }
+                    for xyxy, class_id, confidence in zip(
+                        boxes.xyxy.tolist(),
+                        boxes.cls.tolist(),
+                        boxes.conf.tolist(),
+                    )
+                ])
+        return detections
+    finally:
+        document.close()
+
+
+def draw_detections(pdf_bytes, detections):
+    document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        for page, page_boxes in zip(document, detections):
+            for box in page_boxes:
+                color = DETECTION_COLORS.get(box["label"], (1.0, 0.0, 1.0))
+                rect = pymupdf.Rect(box["bbox"])
+                page.draw_rect(rect, color=color, width=1.5)
+                page.insert_text(
+                    (rect.x0 + 2, rect.y0 + 8),
+                    f"{box['label']} {box['confidence']:.2f}",
+                    fontsize=7,
+                    color=color,
+                )
+        return document.tobytes(garbage=3, deflate=True)
+    finally:
+        document.close()
+
+
 @manga_bp.route('/translate', methods=['POST'])
 def translate():
     files = request.files.getlist("files") or request.files.getlist("file")
@@ -174,6 +264,38 @@ def translate():
             }), 400
         finally:
             combined_document.close()
+
+    # YOLO DETECTION
+    try:
+        detections = detect_manga_pages(pdf_bytes)
+    except FileNotFoundError:
+        current_app.logger.exception("YOLO model file is missing.")
+        return jsonify({"error": "The detection model is not available on the server."}), 500
+    current_app.logger.info(
+        "YOLO found %s boxes on %s pages.",
+        sum(len(page_boxes) for page_boxes in detections),
+        len(detections),
+    )
+
+    # pake variable "detection"
+    """
+    detections = [
+    [  # halaman 1
+        {"label": "frame", "confidence": 0.975, "bbox": [219.22, 239.05, 396.12, 488.93]},
+        {"label": "text",  "confidence": 0.84,  "bbox": [281.1, 82.4, 311.5, 151.0]},
+        ...
+    ],
+    [  # halaman 2
+        ...
+    ],
+]
+
+    """
+
+    # TODO: OCR / TAGGER / ...
+
+    if DRAW_DETECTIONS:
+        pdf_bytes = draw_detections(pdf_bytes, detections)
 
     try:
         pdf_bytes = add_page_watermark(pdf_bytes)
