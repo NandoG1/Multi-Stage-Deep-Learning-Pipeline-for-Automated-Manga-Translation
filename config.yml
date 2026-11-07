@@ -32,7 +32,8 @@ Architecture:
     name: MobileNetV1Enhance
     scale: 0.5
   Neck:
-    name: svtr
+    name: SequenceEncoder
+    encoder_type: svtr
     dims: 64
     depth: 2
     hidden_dims: 120
