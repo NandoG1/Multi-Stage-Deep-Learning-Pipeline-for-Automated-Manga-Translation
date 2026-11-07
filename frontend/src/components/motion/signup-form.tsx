@@ -135,10 +135,6 @@ function defaultValidate(values: SignUpValues): SignUpErrors {
     errors.confirmPassword = "Passwords don't match.";
   }
 
-  if (!values.terms) {
-    errors.terms = "Accept the terms to continue.";
-  }
-
   return errors;
 }
 

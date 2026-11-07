@@ -24,7 +24,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type FormEvent,
   type MouseEvent,
   type ReactNode,
@@ -51,7 +50,10 @@ import { Table, type SortState, type TableColumn } from "@/components/motion/tab
 import { MangaReader } from "@/components/library/manga-reader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiRequest } from "@/lib/api";
+import { apiBlobRequest, apiRequest } from "@/lib/api";
+import { useMediaQuery } from "@/lib/hooks/use-media-query";
+import { readerCopy } from "@/lib/reader-copy";
+import { cn } from "@/lib/utils";
 
 type MangaStatus = "Reading" | "On-Hold" | "Dropped" | "Plan to Read" | "Completed";
 type Manga = {
@@ -95,25 +97,9 @@ const DEFAULT_SORT_BY: SortField = "title";
 const DEFAULT_SORT_ORDER: SortOrder = "asc";
 const PER_PAGE_OPTIONS = [5, 10, 20, 50];
 const PROGRESS_SAVE_DELAY = 500;
+// Phones get a stacked list instead of the table; tablets get a narrower table.
 const COMPACT_TABLE_QUERY = "(max-width: 767px)";
-
-function subscribeToCompactTable(onChange: () => void) {
-  const media = window.matchMedia(COMPACT_TABLE_QUERY);
-  media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
-}
-
-function getCompactTableSnapshot() {
-  return window.matchMedia(COMPACT_TABLE_QUERY).matches;
-}
-
-function useCompactTable() {
-  return useSyncExternalStore(
-    subscribeToCompactTable,
-    getCompactTableSnapshot,
-    () => false,
-  );
-}
+const MEDIUM_TABLE_QUERY = "(max-width: 1023px)";
 
 const COPY = {
   EN: {
@@ -135,7 +121,6 @@ const COPY = {
     genericError: "Something went wrong. Please try again.",
     previous: "Previous page",
     next: "Next page",
-    page: "Page",
     of: "of",
     showing: "Showing",
     rows: "Rows per page",
@@ -143,7 +128,6 @@ const COPY = {
     edit: "Edit details",
     delete: "Delete manga",
     updateCover: "Update cover",
-    close: "Close",
     mangaTitle: "Manga name",
     status: "Status",
     cancel: "Cancel",
@@ -158,7 +142,6 @@ const COPY = {
     fileSize: "File size",
     addedAt: "Created Date",
     updatedAt: "Last updated",
-    openingPdf: "Loading page…",
     cover: "Cover",
     actions: "Actions",
     pageCount: "Pages",
@@ -167,21 +150,6 @@ const COPY = {
     notStarted: "Not started",
     startReading: "Start reading",
     reader: "Manga reader",
-    pageLoadError: "Unable to load this page.",
-    enterFullscreen: "Enter fullscreen",
-    exitFullscreen: "Exit fullscreen",
-    displayMode: "Display mode",
-    singlePage: "Single page",
-    continuous: "Continuous scroll",
-    readingDirection: "Reading direction",
-    rightToLeft: "Right to left",
-    leftToRight: "Left to right",
-    fit: "Page sizing",
-    fitHeight: "Fit height",
-    fitWidth: "Fit width",
-    zoom: "Zoom",
-    doublePage: "Two-page spread",
-    firstPageOffset: "Show first page alone",
     loading: "Loading your library…",
     retry: "Try again",
   },
@@ -204,7 +172,6 @@ const COPY = {
     genericError: "Terjadi kesalahan. Silakan coba lagi.",
     previous: "Halaman sebelumnya",
     next: "Halaman berikutnya",
-    page: "Halaman",
     of: "dari",
     showing: "Menampilkan",
     rows: "Baris per halaman",
@@ -212,7 +179,6 @@ const COPY = {
     edit: "Edit detail",
     delete: "Hapus manga",
     updateCover: "Ubah sampul",
-    close: "Tutup",
     mangaTitle: "Nama manga",
     status: "Status",
     cancel: "Batal",
@@ -227,7 +193,6 @@ const COPY = {
     fileSize: "Ukuran file",
     addedAt: "Tanggal Dibuat",
     updatedAt: "Terakhir diperbarui",
-    openingPdf: "Memuat halaman…",
     cover: "Sampul",
     actions: "Aksi",
     pageCount: "Halaman",
@@ -236,21 +201,6 @@ const COPY = {
     notStarted: "Belum dibaca",
     startReading: "Mulai membaca",
     reader: "Pembaca manga",
-    pageLoadError: "Halaman ini tidak dapat dimuat.",
-    enterFullscreen: "Buka layar penuh",
-    exitFullscreen: "Keluar layar penuh",
-    displayMode: "Mode tampilan",
-    singlePage: "Satu halaman",
-    continuous: "Gulir berkelanjutan",
-    readingDirection: "Arah membaca",
-    rightToLeft: "Kanan ke kiri",
-    leftToRight: "Kiri ke kanan",
-    fit: "Ukuran halaman",
-    fitHeight: "Sesuaikan tinggi",
-    fitWidth: "Sesuaikan lebar",
-    zoom: "Perbesar",
-    doublePage: "Dua halaman sekaligus",
-    firstPageOffset: "Tampilkan halaman pertama sendiri",
     loading: "Memuat perpustakaan…",
     retry: "Coba lagi",
   },
@@ -438,23 +388,31 @@ function StatusPicker({
   status,
   ariaLabel,
   onChange,
+  className,
+  rootClassName,
 }: {
   status: MangaStatus;
   ariaLabel: string;
   onChange: (status: MangaStatus) => void;
+  className?: string;
+  rootClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <MorphPopover open={open} onOpenChange={setOpen}>
+    <MorphPopover open={open} onOpenChange={setOpen} className={rootClassName}>
       <MorphPopoverTrigger>
         <button
           type="button"
           aria-label={ariaLabel}
           aria-haspopup="listbox"
           aria-expanded={open}
-          className={`flex h-9 w-28 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2 text-[11px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${STATUS_STYLES[status]}`}
+          className={cn(
+            "flex h-9 w-28 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2 text-[11px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            STATUS_STYLES[status],
+            className,
+          )}
         >
-          {status}
+          <span className="truncate">{status}</span>
         </button>
       </MorphPopoverTrigger>
       <MorphPopoverContent side="bottom" align="start" sideOffset={8} className="w-44 rounded-2xl p-1.5">
@@ -496,12 +454,16 @@ function CenterModal({
   children,
   className = "",
   showTitle = true,
+  showCloseButton = true,
+  containerClassName,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   className?: string;
   showTitle?: boolean;
+  showCloseButton?: boolean;
+  containerClassName?: string;
 }) {
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -516,7 +478,9 @@ function CenterModal({
       <CenterMorphModalContent
         ariaLabel={title}
         closeButtonLabel="Close"
-        className={`max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[28px] bg-card p-5 shadow-2xl sm:p-7 ${className}`}
+        showCloseButton={showCloseButton}
+        containerClassName={containerClassName}
+        className={`max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-[28px] bg-card p-5 shadow-2xl sm:p-7 ${className}`}
       >
         {showTitle && title && (
           <header className="mb-5 flex justify-center px-9">
@@ -593,6 +557,105 @@ function DetailItem({ label, children }: { label: string; children: ReactNode })
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
       <div className="mt-1.5 truncate text-sm font-medium">{children}</div>
     </div>
+  );
+}
+
+/** The table view on phones: one stacked row per manga, no sideways scrolling. */
+function MangaList({
+  mangas,
+  labels,
+  loading,
+  onOpen,
+  onPreviewCover,
+  onStatusChange,
+  onEdit,
+  onDelete,
+  onDetails,
+}: {
+  mangas: Manga[];
+  labels: Labels;
+  loading: boolean;
+  onOpen: (manga: Manga) => void;
+  onPreviewCover: (manga: Manga) => void;
+  onStatusChange: (manga: Manga, status: MangaStatus) => void;
+  onEdit: (manga: Manga) => void;
+  onDelete: (manga: Manga) => void;
+  onDetails: (manga: Manga) => void;
+}) {
+  return (
+    <ul
+      aria-busy={loading}
+      className={`overflow-hidden rounded-[24px] border border-border bg-card transition-opacity ${loading ? "opacity-60" : ""}`}
+    >
+      {mangas.map((manga) => {
+        const openLabel = manga.has_started_reading ? labels.resume : labels.startReading;
+        return (
+          <li
+            key={manga.id}
+            className="flex items-center gap-3 border-b border-border/70 p-3 last:border-b-0"
+          >
+            {manga.cover_image ? (
+              <button
+                type="button"
+                aria-label={`Preview cover for ${manga.title}`}
+                onClick={() => onPreviewCover(manga)}
+                className="h-[72px] w-12 shrink-0 overflow-hidden rounded-lg bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Image src={manga.cover_image} alt="" width={96} height={144} unoptimized className="size-full object-cover" />
+              </button>
+            ) : (
+              <span className="grid h-[72px] w-12 shrink-0 place-items-center rounded-lg bg-muted/70">
+                <BookOpen className="size-5 text-muted-foreground" />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => onOpen(manga)}
+                className="block w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="line-clamp-2 text-sm font-medium leading-snug" title={manga.title}>
+                  {manga.title}
+                </span>
+              </button>
+              <div className="mt-2 flex min-w-0 items-center gap-2">
+                <StatusPicker
+                  status={manga.status}
+                  ariaLabel={`${labels.status}: ${manga.title}`}
+                  onChange={(next) => onStatusChange(manga, next)}
+                  rootClassName="min-w-0"
+                  className="h-8 w-auto max-w-full px-3"
+                />
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {getReadProgress(manga, labels)}
+                </span>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-col items-center gap-1">
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon"
+                aria-label={`${openLabel}: ${manga.title}`}
+                title={openLabel}
+                className="size-10 rounded-full bg-primary/10 text-primary hover:bg-primary/20"
+                onClick={() => onOpen(manga)}
+              >
+                <Play className="size-3.5 fill-current" />
+              </Button>
+              <MangaActions
+                manga={manga}
+                labels={labels}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onDetails={onDetails}
+                triggerClassName="size-10 rounded-full"
+              />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -800,6 +863,14 @@ export function MangaLibrary({
     setPdfManga(null);
   }, [flushProgress]);
 
+  const loadReaderPage = useCallback(
+    (pageNumber: number) =>
+      apiBlobRequest(`/kai/manga/page/${pdfMangaId}/${pageNumber}`, {
+        headers: authorization,
+      }),
+    [authorization, pdfMangaId],
+  );
+
   const goToPage = useCallback((nextPage: number) => {
     if (pdfMangaId === null) return;
     const total = pdfManga?.page_count ?? 1;
@@ -833,12 +904,13 @@ export function MangaLibrary({
   const safeSortOrder = order === "desc" ? "desc" : DEFAULT_SORT_ORDER;
   const sortSelection = `${safeSortBy}:${safeSortOrder}`;
   const tableSort: SortState | null = { key: safeSortBy, direction: safeSortOrder };
-  const compactTable = useCompactTable();
+  const compactTable = useMediaQuery(COMPACT_TABLE_QUERY);
+  const mediumTable = useMediaQuery(MEDIUM_TABLE_QUERY);
   const columns: TableColumn<Manga>[] = [
     {
       key: "cover",
       header: text.cover,
-      width: compactTable ? "40px" : "112px",
+      width: "112px",
       align: "center",
       cell: (manga) => manga.cover_image ? (
         <Isolate>
@@ -846,13 +918,13 @@ export function MangaLibrary({
             type="button"
             aria-label={`Preview cover for ${manga.title}`}
             onClick={() => setImagePreview(manga)}
-            className={`mx-auto grid overflow-hidden rounded-lg bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${compactTable ? "h-[48px] w-[30px]" : "h-[96px] w-[64px]"}`}
+            className={`mx-auto grid overflow-hidden rounded-lg bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-[96px] w-[64px]`}
           >
             <Image src={manga.cover_image} alt="" width={104} height={152} unoptimized className="size-full object-cover" />
           </button>
         </Isolate>
       ) : (
-        <span className={`mx-auto grid place-items-center overflow-hidden rounded-lg bg-muted/70 ${compactTable ? "h-[44px] w-[28px]" : "h-[88px] w-[58px]"}`}>
+        <span className={`mx-auto grid place-items-center overflow-hidden rounded-lg bg-muted/70 h-[88px] w-[58px]`}>
           <BookOpen className="m-auto size-5 text-muted-foreground" />
         </span>
       ),
@@ -860,10 +932,12 @@ export function MangaLibrary({
     {
       key: "title",
       header: text.title,
-      width: compactTable ? undefined : "220px",
+      width: mediumTable ? undefined : "220px",
       sortable: true,
       cell: (manga) => (
-        <span className="block max-w-full truncate font-medium" title={manga.title}>{manga.title}</span>
+        // w-0 + min-w-full: the text no longer sets the column's width, so a
+        // long title truncates instead of pushing the table wider.
+        <span className="block w-0 min-w-full truncate font-medium" title={manga.title}>{manga.title}</span>
       ),
     },
     {
@@ -909,7 +983,7 @@ export function MangaLibrary({
     {
       key: "actions",
       header: "",
-      width: compactTable ? "48px" : "64px",
+      width: "64px",
       align: "center",
       cell: (manga) => (
         <Isolate>
@@ -927,7 +1001,7 @@ export function MangaLibrary({
     {
       key: "resume",
       header: "",
-      width: compactTable ? "48px" : "60px",
+      width: "60px",
       align: "center",
       cell: (manga) => (
         <Isolate>
@@ -946,20 +1020,23 @@ export function MangaLibrary({
       ),
     },
   ];
-  const visibleColumns = compactTable
-    ? columns.filter((column) =>
-        ["cover", "title", "status", "actions", "resume"].includes(column.key),
-      )
+  // Tablets drop the two least important columns so the table fits without
+  // scrolling sideways. Phones use MangaList instead.
+  const visibleColumns = mediumTable
+    ? columns.filter((column) => !["created_date", "last_read_page"].includes(column.key))
     : columns;
 
   const hasFilters = Boolean(search || status);
   return (
     <section className="mt-10">
-      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <label className="relative w-full min-w-0 flex-none sm:w-80">
+      {/* Phones: search + view toggle on one row, the two pickers side by side
+          below. From sm up the wrappers dissolve into one wrapping row. */}
+      <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="flex min-w-0 items-center gap-2 sm:contents">
+          <label className="relative min-w-0 flex-1 sm:w-72 sm:flex-none lg:w-80">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              type="search"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder={text.search}
@@ -967,45 +1044,12 @@ export function MangaLibrary({
               className="h-10 rounded-full bg-card pl-9"
             />
           </label>
-          <div className="w-full flex-none sm:w-40">
-            <SelectField
-              value={status}
-              ariaLabel={text.status}
-              options={[{ value: "", label: text.allStatuses }, ...STATUS_CHOICES]}
-              onValueChange={(value) => { setStatus(value); setPage(1); }}
-            />
-          </div>
-          {(view === "cards" || compactTable) && (
-            <div className="w-full flex-none sm:w-40">
-              <SelectField
-                value={sortSelection}
-                ariaLabel={text.sort}
-                options={[
-                  { value: "title:asc", label: text.nameAsc },
-                  { value: "title:desc", label: text.nameDesc },
-                  { value: "created_date:desc", label: text.newest },
-                  { value: "created_date:asc", label: text.oldest },
-                  { value: "page_count:desc", label: text.mostPages },
-                ]}
-                onValueChange={(value) => {
-                  const [field, direction] = value.split(":");
-                  if (isSortField(field) && (direction === "asc" || direction === "desc")) {
-                    setSortBy(field);
-                    setOrder(direction);
-                    setPage(1);
-                  }
-                }}
-              />
-            </div>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center justify-between gap-2">
           <Tabs
             value={view}
             onValueChange={(value) => {
               if (value === "cards" || value === "table") setView(value);
             }}
-            className="flex h-10 items-center rounded-full border border-border/70 bg-card p-0.5"
+            className="flex h-10 shrink-0 items-center rounded-full border border-border/70 bg-card p-0.5 sm:order-last sm:ml-auto"
           >
             <TabsList
               className="h-9 gap-0.5 rounded-full bg-transparent p-0.5"
@@ -1020,6 +1064,40 @@ export function MangaLibrary({
               </TabsTrigger>
             </TabsList>
           </Tabs>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:contents">
+          <SelectField
+            value={status}
+            ariaLabel={text.status}
+            className="min-w-0 sm:w-40"
+            contentClassName="w-[min(13rem,calc(100vw-2rem))]"
+            options={[{ value: "", label: text.allStatuses }, ...STATUS_CHOICES]}
+            onValueChange={(value) => { setStatus(value); setPage(1); }}
+          />
+          {(view === "cards" || compactTable) && (
+            <SelectField
+              value={sortSelection}
+              ariaLabel={text.sort}
+              className="min-w-0 sm:w-40"
+              contentClassName="w-[min(13rem,calc(100vw-2rem))]"
+              align="end"
+              options={[
+                { value: "title:asc", label: text.nameAsc },
+                { value: "title:desc", label: text.nameDesc },
+                { value: "created_date:desc", label: text.newest },
+                { value: "created_date:asc", label: text.oldest },
+                { value: "page_count:desc", label: text.mostPages },
+              ]}
+              onValueChange={(value) => {
+                const [field, direction] = value.split(":");
+                if (isSortField(field) && (direction === "asc" || direction === "desc")) {
+                  setSortBy(field);
+                  setOrder(direction);
+                  setPage(1);
+                }
+              }}
+            />
+          )}
         </div>
       </div>
 
@@ -1049,6 +1127,18 @@ export function MangaLibrary({
             </>
           )}
         </section>
+      ) : view === "table" && compactTable ? (
+        <MangaList
+          mangas={mangas}
+          labels={text}
+          loading={loading}
+          onOpen={(manga) => openReader(manga, manga.has_started_reading)}
+          onPreviewCover={setImagePreview}
+          onStatusChange={(manga, next) => void updateStatus(manga, next)}
+          onEdit={startEdit}
+          onDelete={askDelete}
+          onDetails={setDetailsManga}
+        />
       ) : view === "table" ? (
         <div className="rounded-[24px] bg-card">
           <Table
@@ -1069,10 +1159,8 @@ export function MangaLibrary({
             onRowClick={(manga) => openReader(manga, manga.has_started_reading)}
             skeletonRows={3}
             emptyState={text.emptySearch}
-            className={`min-w-full rounded-[24px] border-border bg-card ${
-              compactTable ? "[&_td]:px-1 [&_th]:px-1" : ""
-            }`}
-            minColumnWidth={compactTable ? 48 : 64}
+            className="min-w-full rounded-[24px] border-border bg-card"
+            minColumnWidth={64}
           />
         </div>
       ) : (
@@ -1125,19 +1213,23 @@ export function MangaLibrary({
               )}
 
               <div className="absolute inset-x-2.5 top-2.5 z-10 flex items-center justify-between gap-2">
+                {/* Half-width phone cards are ~160px: the pill shrinks to fit
+                    beside the menu instead of overlapping it. */}
                 <StatusPicker
                   status={manga.status}
                   ariaLabel={`${text.status}: ${manga.title}`}
                   onChange={(next) => void updateStatus(manga, next)}
+                  rootClassName="min-w-0"
+                  className="h-8 w-auto max-w-full px-3 sm:h-9 sm:w-28 sm:px-2"
                 />
-                <div className="rounded-full bg-black/40 backdrop-blur-md">
+                <div className="shrink-0 rounded-full bg-black/40 backdrop-blur-md">
                   <MangaActions
                     manga={manga}
                     labels={text}
                     onEdit={startEdit}
                     onDelete={askDelete}
                     onDetails={setDetailsManga}
-                    triggerClassName="size-10 rounded-full text-white hover:bg-white/15 hover:text-white"
+                    triggerClassName="size-9 rounded-full text-white hover:bg-white/15 hover:text-white sm:size-10"
                   />
                 </div>
               </div>
@@ -1281,46 +1373,27 @@ export function MangaLibrary({
       )}
 
       {pdfManga && (
-        <CenterModal title={text.reader} showTitle={false} onClose={closeReader} className="flex h-[min(94dvh,1100px)] max-w-6xl flex-col p-3 sm:p-5">
+        <CenterModal
+          title={text.reader}
+          showTitle={false}
+          showCloseButton={false}
+          onClose={closeReader}
+          containerClassName="py-0 sm:py-8"
+          className="flex h-[calc(100dvh-2rem)] max-w-6xl flex-col p-2 sm:h-[min(calc(100dvh-6rem),1100px)] sm:p-5"
+        >
+          {/* The reader draws its own close button in its toolbar row. */}
           <MangaReader
-            mangaId={pdfManga.id}
+            key={pdfManga.id}
             title={pdfManga.title}
             pageCount={pdfManga.page_count}
             page={readerPage}
-            headers={authorization}
+            loadPageImage={loadReaderPage}
             onPageChange={goToPage}
             onClose={closeReader}
             onDetails={() => setDetailsManga(pdfManga)}
             onEdit={() => startEdit(pdfManga)}
             onDelete={() => askDelete(pdfManga)}
-            labels={{
-              page: text.page,
-              of: text.of,
-              next: text.next,
-              previous: text.previous,
-              retry: text.retry,
-              opening: text.openingPdf,
-              reader: text.reader,
-              pageLoadError: text.pageLoadError,
-              close: text.close,
-              enterFullscreen: text.enterFullscreen,
-              exitFullscreen: text.exitFullscreen,
-              displayMode: text.displayMode,
-              singlePage: text.singlePage,
-              continuous: text.continuous,
-              readingDirection: text.readingDirection,
-              rightToLeft: text.rightToLeft,
-              leftToRight: text.leftToRight,
-              pageSizing: text.fit,
-              fitHeight: text.fitHeight,
-              fitWidth: text.fitWidth,
-              zoom: text.zoom,
-              doublePage: text.doublePage,
-              firstPageOffset: text.firstPageOffset,
-              details: text.details,
-              edit: text.edit,
-              delete: text.delete,
-            }}
+            labels={readerCopy[language]}
           />
         </CenterModal>
       )}

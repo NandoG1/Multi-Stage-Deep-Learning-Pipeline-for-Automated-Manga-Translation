@@ -18,39 +18,20 @@ import {
   useState,
 } from "react";
 
+import { VerticalInlineSlider } from "@/components/motion/range-slider-inline-vertical";
 import { SPRING_GLIDE } from "@/lib/ease";
-import { type SliderOptions, snapSliderValue, useSlider } from "@/lib/hooks/use-slider";
+import { type SliderOptions, useSlider } from "@/lib/hooks/use-slider";
+import {
+  buildStops,
+  HANDLE_END_INSET,
+  HANDLE_START,
+  mapBetweenStops,
+  nearestStop,
+  SPRING_BOUNCY,
+  TEXT_INSET,
+} from "@/lib/slider-stops";
 import { capturePointer, releasePointer, TOUCH_GESTURE_CLASS } from "@/lib/touch";
 import { cn } from "@/lib/utils";
-
-const STOP_COUNT = 10;
-const HANDLE_START = 8;
-const HANDLE_END_INSET = 12;
-const TEXT_INSET = 20;
-// Matches RangeSlider's bouncy grab and release feedback.
-const SPRING_BOUNCY = { type: "spring", stiffness: 500, damping: 14, mass: 0.7 } as const;
-
-type Stop = { value: number; x: number };
-
-function mapBetweenStops(
-  stops: Stop[],
-  point: number,
-  from: keyof Stop,
-  to: keyof Stop,
-) {
-  const upperIndex = stops.findIndex((stop) => stop[from] >= point);
-  const upper = stops[upperIndex < 0 ? stops.length - 1 : upperIndex];
-  const lower = stops[Math.max(0, upperIndex - 1)];
-  if (lower[from] === upper[from]) return upper[to];
-  return lower[to] +
-    ((point - lower[from]) / (upper[from] - lower[from])) * (upper[to] - lower[to]);
-}
-
-function nearestStop(stops: Stop[], x: number) {
-  return stops.reduce((nearest, stop) =>
-    Math.abs(stop.x - x) < Math.abs(nearest.x - x) ? stop : nearest,
-  );
-}
 
 export interface InlineSliderProps extends SliderOptions {
   /** Rounds snap-stop values. While dragging, the readout keeps this step's decimal precision. */
@@ -62,18 +43,21 @@ export interface InlineSliderProps extends SliderOptions {
   /** Show markers for the ten evenly spaced snap stops, except where they overlap inline text. */
   showTicks?: boolean;
   orientation?: "horizontal" | "vertical";
-  /** Reverse the visual value direction without changing the represented value. */
+  /**
+   * Mirror the slider without changing the value it reports: the smallest value
+   * sits at the right (horizontal) or bottom (vertical), and the fill grows
+   * from that side.
+   */
   reverse?: boolean;
   className?: string;
 }
 
 export function InlineSlider({
   orientation = "horizontal",
-  reverse = false,
   ...props
 }: InlineSliderProps) {
   return orientation === "vertical"
-    ? <VerticalInlineSlider {...props} reverse={reverse} />
+    ? <VerticalInlineSlider {...props} />
     : <HorizontalInlineSlider {...props} />;
 }
 
@@ -83,6 +67,7 @@ function HorizontalInlineSlider({
   label,
   format = String,
   showTicks = true,
+  reverse = false,
   className,
   ...options
 }: InlineSliderProps) {
@@ -142,18 +127,11 @@ function HorizontalInlineSlider({
   // the stops span the entire track at even intervals; text only affects
   // whether a marker is painted, never whether its stop remains interactive.
   const endX = Math.max(HANDLE_START, geometry.width - HANDLE_END_INSET);
-  const stops = useMemo(() => {
-    const values = [...new Set(Array.from({ length: STOP_COUNT }, (_, index) =>
-      snapSliderValue(min + (index / (STOP_COUNT - 1)) * (max - min), min, max, step),
-    ))];
-    return values.map((value, index) => ({
-      value,
-      x: values.length === 1
-        ? HANDLE_START
-        : HANDLE_START + (index / (values.length - 1)) * (endX - HANDLE_START),
-    }));
-  }, [min, max, step, endX]);
-  const restingX = mapBetweenStops(stops, current, "value", "x");
+  const stops = useMemo(
+    () => buildStops({ min, max, step, start: HANDLE_START, end: endX, reverse }),
+    [min, max, step, endX, reverse],
+  );
+  const restingX = mapBetweenStops(stops.byValue, current, "value", "pos");
   // One motion value owns the thumb for the entire gesture. Pointer movement
   // writes pixels directly; only release/click/keyboard changes use a spring.
   // Never derive dragging pixels from a rounded value or swap to a lagging spring.
@@ -173,12 +151,17 @@ function HorizontalInlineSlider({
     handleX.stop();
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
   }, [handleX]);
-  const fillRight = useTransform(handleX, (x) =>
-    x >= endX ? geometry.width - 2 : x + 8,
-  );
   // Slide a fixed-size fill inside the inset clipping window. The labels and
-  // dots stay above it, and only transforms animate.
-  const fillX = useTransform(fillRight, (right) => right - geometry.width + 2);
+  // dots stay above it, and only transforms animate. The fill grows from the
+  // left, or from the right when the slider is reversed.
+  const fillX = useTransform(handleX, (x) => {
+    if (reverse) {
+      const left = x <= HANDLE_START ? 2 : x - 4;
+      return left - 2;
+    }
+    const right = x >= endX ? geometry.width - 2 : x + 8;
+    return right - geometry.width + 2;
+  });
   // Part progressively over six pixels at each text edge instead of
   // toggling the stem on/off in a single pointer frame. The thumb uses the
   // same two-dot treatment across both the label and numeric readout.
@@ -207,8 +190,8 @@ function HorizontalInlineSlider({
   const overlapsText = (x: number, bounds: { start: number; end: number }) =>
     x + 2 >= bounds.start && x - 2 <= bounds.end;
   const ticks = showTicks
-    ? stops
-      .map((stop) => stop.x)
+    ? stops.byPosition
+      .map((stop) => stop.pos)
       .filter((x) => !overlapsText(x, labelBounds) && !overlapsText(x, readoutBounds))
     : [];
 
@@ -239,14 +222,17 @@ function HorizontalInlineSlider({
       const x = event.type === "pointerup"
         ? event.clientX - active.left - active.offset
         : active.x;
-      const stop = nearestStop(stops, x);
+      const stop = nearestStop(stops.byPosition, x);
       commit(stop.value);
-      settleTo(options.value === undefined ? stop.x : restingX);
+      settleTo(options.value === undefined ? stop.pos : restingX);
     } else {
       settleTo(restingX);
     }
     releasePointer(event.currentTarget, event.pointerId);
   };
+
+  const higherStop = stops.byValue.find((stop) => stop.value > current)?.value ?? max;
+  const lowerStop = stops.byValue.findLast((stop) => stop.value < current)?.value ?? min;
 
   return (
     <div
@@ -279,7 +265,7 @@ function HorizontalInlineSlider({
         handleX.set(x);
         // Use the same piecewise map as the resting stops, so value and
         // position agree throughout the drag.
-        queueDragCommit(mapBetweenStops(stops, x, "x", "value"));
+        queueDragCommit(mapBetweenStops(stops.byPosition, x, "pos", "value"));
       }}
       onPointerUp={endGesture}
       onPointerCancel={endGesture}
@@ -339,11 +325,12 @@ function HorizontalInlineSlider({
         {...sliderProps}
         onKeyDown={(event) => {
           if (options.disabled) return;
+          // Left and right follow the visual direction, so they swap when reversed.
           const next = {
-            ArrowRight: stops.find((stop) => stop.value > current)?.value ?? max,
-            ArrowUp: stops.find((stop) => stop.value > current)?.value ?? max,
-            ArrowLeft: stops.findLast((stop) => stop.value < current)?.value ?? min,
-            ArrowDown: stops.findLast((stop) => stop.value < current)?.value ?? min,
+            ArrowRight: reverse ? lowerStop : higherStop,
+            ArrowLeft: reverse ? higherStop : lowerStop,
+            ArrowUp: higherStop,
+            ArrowDown: lowerStop,
             Home: min,
             End: max,
             PageUp: max,
@@ -354,82 +341,8 @@ function HorizontalInlineSlider({
             commit(next);
           }
         }}
-        className="absolute inset-0 cursor-inherit touch-none rounded-lg border-0 outline-none"
+        className="absolute inset-0 cursor-inherit touch-none rounded-lg border-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       />
-    </div>
-  );
-}
-
-function VerticalInlineSlider({
-  label,
-  format = String,
-  reverse = false,
-  className,
-  ...options
-}: InlineSliderProps) {
-  const min = options.min ?? 0;
-  const max = options.max ?? 100;
-  const rangeMax = max > min ? max : min;
-  const toDisplay = (value: number) => reverse ? min + rangeMax - value : value;
-  const toActual = (value: number) => reverse ? min + rangeMax - value : value;
-  const { current, commit } = useSlider({
-    ...options,
-    value: options.value === undefined ? undefined : toDisplay(options.value),
-    defaultValue: toDisplay(options.defaultValue ?? min),
-    onValueChange: (value) => options.onValueChange?.(toActual(value)),
-    "aria-label": options["aria-label"] ?? label,
-    formatValueText: options.formatValueText ?? format,
-  });
-  const value = toActual(current);
-  const percent = rangeMax > min ? ((current - min) / (rangeMax - min)) * 100 : 0;
-
-  return (
-    <div
-      className={cn(
-        "relative h-full min-h-36 w-full select-none overflow-hidden rounded-lg bg-muted text-foreground",
-        "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-background",
-        options.disabled && "pointer-events-none opacity-50",
-        className,
-      )}
-    >
-      <span className="pointer-events-none absolute inset-x-1 top-2 truncate text-center text-[10px] font-medium text-muted-foreground [writing-mode:vertical-rl]">
-        {label}
-      </span>
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-[17px] bottom-8 top-8 rounded-full bg-background/70"
-      >
-        <span
-          className="absolute inset-x-0 rounded-full bg-primary/25"
-          style={reverse
-            ? { top: 0, height: `${percent}%` }
-            : { bottom: 0, height: `${percent}%` }}
-        />
-        <span
-          className="absolute left-1/2 size-3 -translate-x-1/2 rounded-full border-2 border-primary bg-background shadow-sm"
-          style={reverse
-            ? { top: `calc(${percent}% - 6px)` }
-            : { bottom: `calc(${percent}% - 6px)` }}
-        />
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={rangeMax}
-        step={options.step ?? 1}
-        value={current}
-        disabled={options.disabled}
-        aria-label={options["aria-label"] ?? label}
-        aria-valuemin={min}
-        aria-valuemax={rangeMax}
-        aria-valuenow={value}
-        aria-valuetext={options.formatValueText?.(value) ?? format(value)}
-        onChange={(event) => commit(Number(event.currentTarget.value))}
-        className="absolute bottom-8 left-1/2 top-8 z-10 h-auto w-6 -translate-x-1/2 cursor-pointer appearance-none opacity-0 [writing-mode:vertical-lr] focus-visible:outline-none disabled:cursor-not-allowed"
-      />
-      <span className="pointer-events-none absolute inset-x-0 bottom-2 truncate px-0.5 text-center text-[10px] font-semibold tabular-nums">
-        {format(value)}
-      </span>
     </div>
   );
 }

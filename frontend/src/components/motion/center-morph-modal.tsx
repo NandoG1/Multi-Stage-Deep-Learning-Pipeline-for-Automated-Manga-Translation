@@ -154,6 +154,8 @@ export interface CenterMorphModalContentProps {
   closeButtonLabel?: string;
   className?: string;
   backdropClassName?: string;
+  /** Classes for the column that centres the panel (vertical padding lives here). */
+  containerClassName?: string;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -194,6 +196,7 @@ export function CenterMorphModalContent({
   closeButtonLabel = "Close modal",
   className,
   backdropClassName,
+  containerClassName,
 }: CenterMorphModalContentProps) {
   const context = useCenterMorphModalContext("CenterMorphModalContent");
   const reduce = useReducedMotion() ?? false;
@@ -281,11 +284,11 @@ export function CenterMorphModalContent({
                   events, so it carries `inert` alone. */}
               <div
                 inert={!isPresent}
-                className="pointer-events-none fixed inset-4 z-[100] flex items-center justify-center overflow-y-auto drop-shadow-2xl"
+                className="pointer-events-none fixed inset-4 z-[100] flex items-center justify-center overflow-y-auto overscroll-contain drop-shadow-2xl"
               >
                 {/* Drop-shadow reads the clipped child's alpha, so depth follows the
                     unfolding silhouette without introducing another panel layer. */}
-                <div className="flex w-full flex-col items-center py-8">
+                <div className={cn("flex w-full flex-col items-center py-8", containerClassName)}>
                   <motion.div
                     ref={panelRef}
                     id={context.contentId}

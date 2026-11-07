@@ -17,12 +17,13 @@ import {
   MorphSelectTrigger,
   MorphSelectValue,
 } from "@/components/motion/select-morph";
-import { PdfPreview } from "@/components/motion/pdf-preview";
+import { PdfBlobReader } from "@/components/library/pdf-blob-reader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLanguage } from "@/components/language-provider";
 import { getAuthSession } from "@/lib/auth";
 import { apiBlobRequest, apiRequest } from "@/lib/api";
+import { readerCopy } from "@/lib/reader-copy";
 import { translateCopy } from "@/lib/translate-copy";
 
 type ImageSortOrder = "upload" | "name-asc" | "name-desc";
@@ -372,17 +373,20 @@ export default function TranslatePage() {
               type="button"
               onClick={openAddModal}
               disabled={addedToLibrary}
-              className="h-10 shrink-0 rounded-xl"
+              className="h-11 w-full shrink-0 rounded-xl sm:h-10 sm:w-auto"
             >
               {addedToLibrary ? <Check /> : <Sparkles />}
               {addedToLibrary ? text.addedToLibrary : text.addToLibrary}
             </Button>
           </div>
-          <PdfPreview
-            src={previewUrl}
-            title={text.previewFrame}
-            hideToolbar
-            className="h-[min(72dvh,780px)] min-h-[360px] sm:min-h-[480px]"
+          {/* The library's reader, embedded in the page; its maximize button
+              takes the whole reader fullscreen. */}
+          <PdfBlobReader
+            key={previewUrl}
+            pdf={generatedPdf.blob}
+            title={generatedPdf.filename}
+            labels={readerCopy[language]}
+            className="h-[min(80dvh,880px)] min-h-[420px] sm:min-h-[520px]"
           />
         </section>
       )}
