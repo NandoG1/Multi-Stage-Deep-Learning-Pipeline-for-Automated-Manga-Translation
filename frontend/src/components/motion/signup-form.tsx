@@ -135,10 +135,6 @@ function defaultValidate(values: SignUpValues): SignUpErrors {
     errors.confirmPassword = "Passwords don't match.";
   }
 
-  if (!values.terms) {
-    errors.terms = "Accept the terms to continue.";
-  }
-
   return errors;
 }
 
@@ -283,7 +279,7 @@ export function SignUpForm({
         <Input
           label="Name"
           autoComplete="name"
-          placeholder="Ada Lovelace"
+          placeholder="Your name"
           leftIcon={<User />}
           disabled={isSubmitting}
           value={values.name}
