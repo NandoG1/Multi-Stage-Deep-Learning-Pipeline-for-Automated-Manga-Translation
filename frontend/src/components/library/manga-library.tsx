@@ -1161,6 +1161,9 @@ export function MangaLibrary({
             emptyState={text.emptySearch}
             className="min-w-full rounded-[24px] border-border bg-card"
             minColumnWidth={64}
+            // Share the spare width between the columns instead of leaving
+            // an empty block on the right.
+            fillColumns
           />
         </div>
       ) : (

@@ -51,6 +51,8 @@ export interface TableHeaderProps<T> {
   activeColumn: string | null;
   onColumnActivate?: (key: string) => void;
   onColumnDeactivate?: () => void;
+  /** Render the empty trailing header cell that matches the body's filler column. */
+  trailingFiller?: boolean;
 }
 
 /** Column insert / delete menu items shared by the header cell and the portal handle. */
@@ -166,6 +168,7 @@ export function TableHeader<T>({
   activeColumn,
   onColumnActivate,
   onColumnDeactivate,
+  trailingFiller = true,
 }: TableHeaderProps<T>) {
   const hasColumnMenu = !!(onInsertColumn || onDeleteColumn);
   const activeIndex = columns.findIndex((c) => c.key === activeColumn);
@@ -340,11 +343,13 @@ export function TableHeader<T>({
             </th>
           );
         })}
-        <th
-          aria-hidden
-          className="sticky top-0 z-30 border-border border-b bg-muted"
-          style={{ backgroundColor: "var(--color-muted)" }}
-        />
+        {trailingFiller ? (
+          <th
+            aria-hidden
+            className="sticky top-0 z-30 border-border border-b bg-muted"
+            style={{ backgroundColor: "var(--color-muted)" }}
+          />
+        ) : null}
       </tr>
     </thead>
     </>

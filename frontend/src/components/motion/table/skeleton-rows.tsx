@@ -9,11 +9,13 @@ export function SkeletonRows<T>({
   columns,
   selectable,
   rowHeight,
+  trailingFiller = true,
 }: {
   count: number;
   columns: TableColumn<T>[];
   selectable: boolean;
   rowHeight: number;
+  trailingFiller?: boolean;
 }) {
   return (
     <>
@@ -31,7 +33,7 @@ export function SkeletonRows<T>({
               />
             </td>
           ))}
-          <td aria-hidden />
+          {trailingFiller ? <td aria-hidden /> : null}
         </tr>
       ))}
     </>

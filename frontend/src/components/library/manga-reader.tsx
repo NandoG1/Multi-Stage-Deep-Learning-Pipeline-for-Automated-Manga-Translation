@@ -4,10 +4,12 @@ import Image from "next/image";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -71,6 +73,10 @@ type Side = "left" | "right";
 
 /** Share of the page area on each side that turns the page when clicked. */
 const EDGE_ZONE = 0.22;
+const MIN_ZOOM = 50;
+const MAX_ZOOM = 200;
+/** Pointer travel (px) after which a press counts as a pan, not a click. */
+const PAN_THRESHOLD = 4;
 
 /** Phones read a portrait page best at full width. */
 function initialFit(): FitMode {
@@ -167,6 +173,21 @@ export function MangaReader({
   const touchStartXRef = useRef<number | null>(null);
   const activePageRef = useRef(page);
   const continuousTargetRef = useRef<number | null>(null);
+  const navigationLockRef = useRef(false);
+  const zoomRef = useRef(100);
+  // Where to keep the view after a zoom: a point of the content (as a share
+  // of the scroll size) and where it sat in the view.
+  const zoomAnchorRef = useRef<{ rx: number; ry: number; ox: number; oy: number } | null>(null);
+  const panRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const pinchedRef = useRef(false);
   const [mode, setMode] = useState<ReaderMode>("page");
   const [direction, setDirection] = useState<ReadingDirection>("rtl");
   const [fit, setFit] = useState<FitMode>(initialFit);
@@ -185,6 +206,7 @@ export function MangaReader({
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [pageRatios, setPageRatios] = useState<Record<number, number>>({});
   const [hoverSide, setHoverSide] = useState<Side | null>(null);
+  const [panning, setPanning] = useState(false);
 
   const setLoading = useCallback((pageNumber: number, loading: boolean) => {
     setLoadingPages((current) => {
@@ -255,46 +277,73 @@ export function MangaReader({
         section.getBoundingClientRect().top -
         viewport.getBoundingClientRect().top +
         viewport.scrollTop;
+      const reachableTop = Math.min(top, viewport.scrollHeight - viewport.clientHeight);
+      if (Math.abs(reachableTop - viewport.scrollTop) < 1) return;
+      // Keep scroll tracking from overwriting the chosen page mid-scroll.
+      navigationLockRef.current = true;
       viewport.scrollTo({ top, behavior });
     },
     [viewport],
   );
 
+  // Continuous mode: load pages as they come near, and treat the page under
+  // the upper third of the view as the current one. Zoomed out, several short
+  // pages fit at once, so how much of a page is visible can't decide it.
   useEffect(() => {
     if (mode !== "continuous" || !viewport) return;
+    const sections = Array.from(
+      viewport.querySelectorAll<HTMLElement>("[data-reader-page]"),
+    );
     const observer = new IntersectionObserver(
       (entries) => {
-        let current: IntersectionObserverEntry | undefined;
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          const pageNumber = Number(
-            (entry.target as HTMLElement).dataset.readerPage,
-          );
-          void loadPage(pageNumber);
-          if (!current || entry.intersectionRatio > current.intersectionRatio) {
-            current = entry;
-          }
-        }
-        if (!current || current.intersectionRatio < 0.45) return;
-        const nextPage = Number(
-          (current.target as HTMLElement).dataset.readerPage,
-        );
-        if (nextPage !== activePageRef.current) {
-          activePageRef.current = nextPage;
-          setDraftPage(nextPage);
-          onPageChange(nextPage);
+          void loadPage(Number((entry.target as HTMLElement).dataset.readerPage));
         }
       },
-      {
-        root: viewport,
-        rootMargin: "100% 0px 100% 0px",
-        threshold: [0.1, 0.45, 0.75],
-      },
+      { root: viewport, rootMargin: "100% 0px 100% 0px" },
     );
-    viewport
-      .querySelectorAll<HTMLElement>("[data-reader-page]")
-      .forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
+    sections.forEach((element) => observer.observe(element));
+
+    let frame = 0;
+    let settleTimer = 0;
+    const track = () => {
+      frame = 0;
+      // A jump from the slider or buttons owns the page until it settles.
+      if (navigationLockRef.current) return;
+      const atBottom =
+        viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2;
+      const line = viewport.getBoundingClientRect().top + viewport.clientHeight * 0.3;
+      let current = sections[0];
+      if (atBottom) {
+        current = sections[sections.length - 1];
+      } else {
+        for (const section of sections) {
+          if (section.getBoundingClientRect().top > line) break;
+          current = section;
+        }
+      }
+      const nextPage = Number(current?.dataset.readerPage);
+      if (nextPage && nextPage !== activePageRef.current) {
+        activePageRef.current = nextPage;
+        setDraftPage(nextPage);
+        onPageChange(nextPage);
+      }
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(track);
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        navigationLockRef.current = false;
+      }, 150);
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(settleTimer);
+    };
   }, [loadPage, mode, onPageChange, totalPages, viewport]);
 
   // After switching to continuous mode (or remounting the scroll area), jump
@@ -380,6 +429,140 @@ export function MangaReader({
       left: direction === "rtl" ? viewport.scrollWidth : 0,
     });
   }, [direction, mode, page, viewport]);
+
+  /**
+   * Zooms while keeping one point still: the given screen point (cursor or
+   * pinch centre), or the middle of the view.
+   */
+  const changeZoom = useCallback(
+    (value: number, anchor?: { x: number; y: number }) => {
+      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+      if (Math.abs(next - zoomRef.current) < 0.01) return;
+      if (viewport) {
+        const rect = viewport.getBoundingClientRect();
+        const ox = anchor ? anchor.x - rect.left : viewport.clientWidth / 2;
+        const oy = anchor ? anchor.y - rect.top : viewport.clientHeight / 2;
+        zoomAnchorRef.current = {
+          rx: (viewport.scrollLeft + ox) / Math.max(1, viewport.scrollWidth),
+          ry: (viewport.scrollTop + oy) / Math.max(1, viewport.scrollHeight),
+          ox,
+          oy,
+        };
+      }
+      zoomRef.current = next;
+      setZoom(next);
+    },
+    [viewport],
+  );
+
+  // After the zoomed layout is in, scroll so the anchor point is back where it was.
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    if (!anchor || !viewport) return;
+    zoomAnchorRef.current = null;
+    viewport.scrollLeft = anchor.rx * viewport.scrollWidth - anchor.ox;
+    viewport.scrollTop = anchor.ry * viewport.scrollHeight - anchor.oy;
+  }, [viewport, zoom]);
+
+  // Ctrl/⌘ + wheel (and trackpad pinch, which arrives as one) zooms at the
+  // cursor; two fingers pinch-zoom on touch screens. Both need non-passive
+  // listeners so the browser doesn't zoom the whole site instead.
+  useEffect(() => {
+    if (!viewport) return;
+    let pinch: { distance: number; zoom: number } | null = null;
+    const spread = (touches: TouchList) =>
+      Math.hypot(
+        touches[0].clientX - touches[1].clientX,
+        touches[0].clientY - touches[1].clientY,
+      );
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      changeZoom(zoomRef.current * Math.exp(-event.deltaY / 300), {
+        x: event.clientX,
+        y: event.clientY,
+      });
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length === 1) pinchedRef.current = false;
+      if (event.touches.length !== 2) return;
+      pinchedRef.current = true;
+      pinch = { distance: spread(event.touches), zoom: zoomRef.current };
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (!pinch || event.touches.length !== 2) return;
+      event.preventDefault();
+      const [a, b] = [event.touches[0], event.touches[1]];
+      changeZoom((pinch.zoom * spread(event.touches)) / Math.max(1, pinch.distance), {
+        x: (a.clientX + b.clientX) / 2,
+        y: (a.clientY + b.clientY) / 2,
+      });
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length < 2) pinch = null;
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    viewport.addEventListener("touchstart", onTouchStart, { passive: true });
+    viewport.addEventListener("touchmove", onTouchMove, { passive: false });
+    viewport.addEventListener("touchend", onTouchEnd);
+    viewport.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      viewport.removeEventListener("wheel", onWheel);
+      viewport.removeEventListener("touchstart", onTouchStart);
+      viewport.removeEventListener("touchmove", onTouchMove);
+      viewport.removeEventListener("touchend", onTouchEnd);
+      viewport.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [changeZoom, viewport]);
+
+  // Drag with the mouse to move around a page that is bigger than the view.
+  // Touch already pans natively.
+  const panHandlers = {
+    onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType !== "mouse" || event.button !== 0 || !viewport) return;
+      if (event.target instanceof Element && event.target.closest("button, a, input, select")) return;
+      const overflows =
+        viewport.scrollWidth > viewport.clientWidth + 1 ||
+        viewport.scrollHeight > viewport.clientHeight + 1;
+      if (!overflows) return;
+      event.preventDefault();
+      panRef.current = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        left: viewport.scrollLeft,
+        top: viewport.scrollTop,
+        moved: false,
+      };
+    },
+    onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {
+      const pan = panRef.current;
+      if (!pan || pan.id !== event.pointerId || !viewport) return;
+      const dx = event.clientX - pan.x;
+      const dy = event.clientY - pan.y;
+      if (!pan.moved && Math.abs(dx) + Math.abs(dy) < PAN_THRESHOLD) return;
+      if (!pan.moved) {
+        pan.moved = true;
+        setPanning(true);
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      }
+      viewport.scrollLeft = pan.left - dx;
+      viewport.scrollTop = pan.top - dy;
+    },
+    onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => {
+      const pan = panRef.current;
+      if (!pan || pan.id !== event.pointerId) return;
+      panRef.current = null;
+      if (pan.moved) {
+        // The click that ends a drag must not turn the page.
+        suppressClickRef.current = true;
+        setPanning(false);
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      }
+    },
+  };
 
   const navigateTo = useCallback(
     (nextPage: number, behavior: ScrollBehavior = "smooth") => {
@@ -596,7 +779,11 @@ export function MangaReader({
   const spreadWidth =
     visiblePages.reduce((sum, pageNumber) => sum + getPageSize(pageNumber).width, 0) +
     (visiblePages.length - 1) * 4;
-  const canPanX = mode === "page" && spreadWidth > usableWidth + 1;
+  const spreadHeight = Math.max(...visiblePages.map((pageNumber) => getPageSize(pageNumber).height));
+  // viewportSize is the content box, so anything bigger than it overflows.
+  const canPanX = mode === "page" && spreadWidth > viewportSize.width + 0.5;
+  const pageOverflows = canPanX || spreadHeight > viewportSize.height + 0.5;
+  const panCursor = panning ? "grabbing" : undefined;
 
   // Left and right are physical sides: in right-to-left reading the left
   // side moves forward.
@@ -776,8 +963,8 @@ export function MangaReader({
               min={50}
               max={200}
               step={10}
-              format={(value) => `${value}%`}
-              onValueChange={setZoom}
+              format={(value) => `${Math.round(value)}%`}
+              onValueChange={(value) => changeZoom(value)}
             />
           </ReaderControlPopover>
           <Button
@@ -824,22 +1011,34 @@ export function MangaReader({
               // overscroll-contain keeps the page behind from scrolling once
               // the reader reaches an end.
               "flex min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 sm:p-4",
+              // Pinch is handled by the reader (it zooms the page, not the site).
               canPanX ? "touch-pan-x touch-pan-y" : "touch-pan-y",
-              "touch-pinch-zoom",
             )}
             style={{
-              cursor: hoverSide && canTurnFrom(hoverSide) ? "pointer" : undefined,
+              cursor:
+                panCursor ??
+                (hoverSide && canTurnFrom(hoverSide)
+                  ? "pointer"
+                  : pageOverflows ? "grab" : undefined),
             }}
             onContextMenu={(event) => {
               if ((event.target as Element).closest("img")) event.preventDefault();
             }}
+            onPointerDown={panHandlers.onPointerDown}
             onPointerMove={(event) => {
-              if (event.pointerType !== "mouse") return;
+              panHandlers.onPointerMove(event);
+              if (event.pointerType !== "mouse" || panRef.current?.moved) return;
               const side = sideFromPointer(event.clientX);
               setHoverSide((current) => (current === side ? current : side));
             }}
+            onPointerUp={panHandlers.onPointerUp}
+            onPointerCancel={panHandlers.onPointerUp}
             onPointerLeave={() => setHoverSide(null)}
             onClick={(event) => {
+              if (suppressClickRef.current) {
+                suppressClickRef.current = false;
+                return;
+              }
               if (
                 event.target instanceof Element &&
                 event.target.closest("button, a, input, select")
@@ -855,8 +1054,10 @@ export function MangaReader({
             onTouchEnd={(event) => {
               const startX = touchStartXRef.current;
               touchStartXRef.current = null;
+              // No page turn while panning a zoomed page or after a pinch.
               if (
                 canPanX ||
+                pinchedRef.current ||
                 (event.target instanceof Element &&
                   event.target.closest("button, select, input"))
               ) {
@@ -928,13 +1129,20 @@ export function MangaReader({
             role="group"
             tabIndex={0}
             aria-label={labels.continuous}
-            className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70"
+            className="relative min-h-0 min-w-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70"
+            style={{ cursor: panCursor ?? "grab" }}
             onContextMenu={(event) => {
               if ((event.target as Element).closest("img")) event.preventDefault();
             }}
+            onPointerDown={panHandlers.onPointerDown}
+            onPointerMove={panHandlers.onPointerMove}
+            onPointerUp={panHandlers.onPointerUp}
+            onPointerCancel={panHandlers.onPointerUp}
           >
-            {/* w-max + auto margins: zoomed pages stay reachable on both sides. */}
-            <div className="flex w-max min-w-full flex-col">
+            {/* w-max + auto margins: zoomed pages stay reachable on both
+                sides. Each page is exactly its own size with a small gap, so
+                zooming out brings pages closer instead of leaving holes. */}
+            <div className="flex w-max min-w-full flex-col gap-2 py-2">
               {Array.from({ length: totalPages }, (_, index) => {
                 const pageNumber = index + 1;
                 const size = getPageSize(pageNumber);
@@ -943,11 +1151,8 @@ export function MangaReader({
                     key={pageNumber}
                     data-reader-page={pageNumber}
                     aria-label={`${labels.page} ${pageNumber}`}
-                    className="mx-auto flex justify-center overflow-visible border-b border-white/5"
-                    style={{
-                      width: Math.max(usableWidth - 48, size.width),
-                      minHeight: Math.max(usableHeight, size.height),
-                    }}
+                    className="mx-auto flex shrink-0 justify-center overflow-hidden"
+                    style={size}
                   >
                     {pageImage(pageNumber, "size-full", size)}
                   </section>

@@ -78,6 +78,12 @@ export interface TableProps<T> {
   /** How many skeleton rows to show while loading more (default 3). */
   skeletonRows?: number;
   emptyState?: ReactNode;
+  /**
+   * Stretch the columns across the full width, sharing the leftover space in
+   * proportion to their widths, instead of leaving it to an empty trailing
+   * column. Ignored once a column has been resized by hand.
+   */
+  fillColumns?: boolean;
   className?: string;
 }
 

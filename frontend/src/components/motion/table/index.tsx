@@ -100,6 +100,7 @@ export function Table<T>({
   onRowClick,
   skeletonRows = 3,
   emptyState = "No data",
+  fillColumns = false,
   className,
 }: TableProps<T>) {
   const reduce = useReducedMotion();
@@ -171,6 +172,10 @@ export function Table<T>({
   const sized =
     orderedColumns.length > 0 &&
     orderedColumns.every((c) => widths[c.key] != null);
+  // With an explicit 100% width, fixed table layout takes effect and hands
+  // the leftover space to the declared columns instead of a filler column.
+  const stretch = fillColumns && !sized;
+  const fillerColumns = stretch ? 0 : 1;
 
   const rootFontSize = useRootFontSize();
   // In a container narrower than the columns, `table-layout: fixed` shrinks
@@ -270,6 +275,7 @@ export function Table<T>({
           className={cn("border-separate border-spacing-0", sized ? "w-max" : undefined)}
           style={{
             tableLayout: "fixed",
+            width: stretch ? "100%" : undefined,
             minWidth: `max(100%, ${minTableWidth}px)`,
           }}
         >
@@ -283,7 +289,7 @@ export function Table<T>({
               );
             })}
             {/* Empty filler owns the leftover space — no gap, content unpinned. */}
-            <col />
+            {stretch ? null : <col />}
           </colgroup>
 
           <TableHeader
@@ -313,6 +319,7 @@ export function Table<T>({
             activeColumn={hasColumnMenu ? activeColumn : null}
             onColumnActivate={hasColumnMenu ? activateColumn : undefined}
             onColumnDeactivate={hasColumnMenu ? deactivateColumn : undefined}
+            trailingFiller={!stretch}
           />
 
           <tbody>
@@ -323,11 +330,12 @@ export function Table<T>({
                   columns={orderedColumns}
                   selectable={selectable}
                   rowHeight={rowHeight}
+                  trailingFiller={!stretch}
                 />
               ) : (
                 <tr>
                   <td
-                    colSpan={leadColumns + 1}
+                    colSpan={leadColumns + fillerColumns}
                     className="p-10 text-center text-muted-foreground"
                   >
                     {emptyState}
@@ -338,7 +346,7 @@ export function Table<T>({
               <>
                 {paddingTop > 0 ? (
                   <tr aria-hidden style={{ height: paddingTop }}>
-                    <td colSpan={leadColumns + 1} />
+                    <td colSpan={leadColumns + fillerColumns} />
                   </tr>
                 ) : null}
                 {virtualItems.map((vItem) => {
@@ -378,8 +386,11 @@ export function Table<T>({
                           : undefined
                       }
                       onPointerLeave={hasRowMenu ? deactivateRow : undefined}
+                      // No colour transition on the row: the cells switch
+                      // instantly, and a fading row showed through the
+                      // filler cell as a lagging, "jelly" right edge.
                       className={cn(
-                        "group border-border/60 border-b transition-colors",
+                        "group border-border/60 border-b",
                         "data-[selected=true]:bg-muted",
                         onRowClick && "cursor-pointer hover:bg-muted",
                       )}
@@ -416,13 +427,18 @@ export function Table<T>({
                           )}
                         </td>
                       ))}
-                      <td aria-hidden />
+                      {stretch ? null : (
+                        <td
+                          aria-hidden
+                          className="bg-card group-hover:bg-muted group-data-[selected=true]:bg-muted"
+                        />
+                      )}
                     </tr>
                   );
                 })}
                 {paddingBottom > 0 ? (
                   <tr aria-hidden style={{ height: paddingBottom }}>
-                    <td colSpan={leadColumns + 1} />
+                    <td colSpan={leadColumns + fillerColumns} />
                   </tr>
                 ) : null}
                 {loading ? (
@@ -431,6 +447,7 @@ export function Table<T>({
                     columns={orderedColumns}
                     selectable={selectable}
                     rowHeight={rowHeight}
+                    trailingFiller={!stretch}
                   />
                 ) : null}
               </>
