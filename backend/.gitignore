@@ -3,4 +3,3 @@ env
 __pycache__
 models/
 *.pt
-third_party/
