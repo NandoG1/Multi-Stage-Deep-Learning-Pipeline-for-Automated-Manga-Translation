@@ -1,0 +1,308 @@
+"""GATv2 speaker-to-text model from Gatv2.ipynb.
+
+The architecture must match the notebook exactly so that
+manga_gatv2_speaker_attributor.pt loads with strict=True. The graph builder
+mirrors RawManga109Dataset.get() from the same notebook; keep both in sync
+when the model is retrained.
+"""
+import math
+
+import torch
+import torch.nn as nn
+import torchvision.transforms.functional as TF
+from PIL import Image
+from torch_geometric.data import HeteroData
+from torch_geometric.nn import GATv2Conv, HeteroConv
+from torchvision.models import resnet50
+from torchvision.ops import roi_align
+
+SPEAKER_EDGE = ("text", "spoken_by_body", "body")
+NODE_TYPES = ("text", "face", "body", "panel")
+
+# Preprocessing used during training (Gatv2.ipynb, cell 4).
+SCALE_FACTOR = 0.5
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+# Distance post-processing used for inference (Gatv2.ipynb, cell 6).
+DIST_PENALTY_STRENGTH = 6.0
+DIST_HARD_CUTOFF = 0.45
+CONFIDENCE_OVERRIDE = 4.0
+
+_RELATIONS = (
+    ("text", "spoken_by_body", "body"),
+    ("body", "rev_spoken_by_body", "text"),
+    ("text", "inside", "panel"),
+    ("panel", "rev_inside_text", "text"),
+    ("face", "inside", "panel"),
+    ("panel", "rev_inside_face", "face"),
+    ("body", "inside", "panel"),
+    ("panel", "rev_inside_body", "body"),
+    ("face", "belongs_to", "body"),
+    ("body", "rev_belongs_to_face", "face"),
+)
+
+
+class MangaSpeakerAttributor(nn.Module):
+
+    def __init__(self, node_dim=128, edge_attr_dim=2):
+        super().__init__()
+
+        # The checkpoint stores the frozen ResNet-50 weights, so the ImageNet
+        # weights do not need to be downloaded here.
+        resnet = resnet50(weights=None)
+        self.backbone = nn.Sequential(*list(resnet.children())[:-2])
+        for param in self.backbone.parameters():
+            param.requires_grad = False
+
+        self.pool = nn.AdaptiveAvgPool2d((1, 1))
+        self.vis_proj = nn.Linear(2048, 64)
+
+        self.spatial_proj = nn.Sequential(
+            nn.Linear(8, 64),
+            nn.ReLU(),
+            nn.Linear(64, 64)
+        )
+        self.node_proj = nn.Linear(128, node_dim)
+
+        # The notebook declares lazy (-1, -1) inputs. Every node type enters
+        # the convolution with node_dim features, so the sizes are given
+        # explicitly; parameter names and shapes are identical.
+        self.conv1 = HeteroConv({
+            relation: GATv2Conv(
+                (node_dim, node_dim),
+                node_dim,
+                heads=2,
+                concat=False,
+                add_self_loops=False,
+            )
+            for relation in _RELATIONS
+        }, aggr="sum")
+
+        self.edge_predictor = nn.Sequential(
+            nn.Linear((node_dim * 2) + edge_attr_dim, 64),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(64, 1)
+        )
+
+    def extract_node_features(self, feat_map, abs_boxes, spatial_x):
+        if abs_boxes.shape[0] == 0:
+            return torch.empty((0, 128), device=feat_map.device)
+
+        batch_idx = torch.zeros((abs_boxes.shape[0], 1), device=abs_boxes.device)
+        rois = torch.cat([batch_idx, abs_boxes], dim=-1)
+        crops = roi_align(feat_map, rois, output_size=(7, 7), spatial_scale=1 / 32)
+        pooled_crops = self.pool(crops).flatten(1)
+
+        vis_emb = self.vis_proj(pooled_crops)
+        spatial_emb = self.spatial_proj(spatial_x)
+        return self.node_proj(torch.cat([vis_emb, spatial_emb], dim=-1))
+
+    def forward(self, data, img_tensor):
+        self.backbone.eval()
+        with torch.no_grad():
+            feat_map = self.backbone(img_tensor)
+
+        x_dict = {}
+        for rtype in NODE_TYPES:
+            if rtype in data.node_types and hasattr(data[rtype], "abs_boxes") and data[rtype].abs_boxes.shape[0] > 0:
+                x_dict[rtype] = self.extract_node_features(feat_map, data[rtype].abs_boxes, data[rtype].x)
+            else:
+                x_dict[rtype] = torch.empty((0, 128), device=img_tensor.device)
+
+        edge_type = SPEAKER_EDGE
+        if edge_type not in data.edge_index_dict or data[edge_type].edge_index.shape[1] == 0:
+            return torch.empty(0, device=img_tensor.device)
+
+        e_tb = data[edge_type].edge_index
+        edge_index_dict = {
+            edge_type: e_tb,
+            ("body", "rev_spoken_by_body", "text"): torch.stack([e_tb[1], e_tb[0]], dim=0)
+        }
+
+        for src, rel, dst, rev_rel in [
+            ("text", "inside", "panel", "rev_inside_text"),
+            ("face", "inside", "panel", "rev_inside_face"),
+            ("body", "inside", "panel", "rev_inside_body"),
+        ]:
+            key = (src, rel, dst)
+            if key in data.edge_index_dict and data[key].edge_index.shape[1] > 0:
+                e = data[key].edge_index
+                edge_index_dict[key] = e
+                edge_index_dict[(dst, rev_rel, src)] = torch.stack([e[1], e[0]], dim=0)
+
+        fb_key = ("face", "belongs_to", "body")
+        if fb_key in data.edge_index_dict and data[fb_key].edge_index.shape[1] > 0:
+            e_fb = data[fb_key].edge_index
+            edge_index_dict[fb_key] = e_fb
+            edge_index_dict[("body", "rev_belongs_to_face", "face")] = torch.stack([e_fb[1], e_fb[0]], dim=0)
+
+        node_embs = self.conv1(x_dict, edge_index_dict)
+
+        # Residual skip connections preserve the visual/spatial node identities.
+        for rtype in NODE_TYPES:
+            if rtype in node_embs and node_embs[rtype].numel() > 0:
+                node_embs[rtype] = node_embs[rtype] + x_dict[rtype]
+            else:
+                node_embs[rtype] = x_dict[rtype]
+
+        t_emb = node_embs["text"][e_tb[0]]
+        b_emb = node_embs["body"][e_tb[1]]
+        e_attr = data[edge_type].edge_attr  # [dist, crosspanel_flag]
+
+        return self.edge_predictor(torch.cat([t_emb, b_emb, e_attr], dim=-1)).squeeze(-1)
+
+
+def load_speaker_model(checkpoint_path, device):
+    model = MangaSpeakerAttributor()
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    return model.to(device).eval()
+
+
+def _spatial_features(boxes, page_w, page_h):
+    # 8-dimensional normalized features [x1, y1, x2, y2, cx, cy, w, h].
+    if len(boxes) == 0:
+        return torch.empty((0, 8), dtype=torch.float)
+
+    boxes_tensor = torch.tensor(boxes, dtype=torch.float)
+    x1, y1, x2, y2 = boxes_tensor.unbind(dim=1)
+    w = (x2 - x1).clamp(min=1.0)
+    h = (y2 - y1).clamp(min=1.0)
+    cx = (x1 + x2) / 2.0
+    cy = (y1 + y2) / 2.0
+    return torch.stack(
+        [x1 / page_w, y1 / page_h, x2 / page_w, y2 / page_h,
+         cx / page_w, cy / page_h, w / page_w, h / page_h],
+        dim=1,
+    )
+
+
+def _boxes_tensor(boxes):
+    if len(boxes) == 0:
+        return torch.empty((0, 4), dtype=torch.float)
+    return torch.tensor(boxes, dtype=torch.float)
+
+
+def _edge_index(pairs):
+    if len(pairs) == 0:
+        return torch.empty((2, 0), dtype=torch.long)
+    return torch.tensor(pairs, dtype=torch.long).t().contiguous()
+
+
+def build_speaker_graph(
+    text_boxes,
+    face_boxes,
+    body_boxes,
+    panel_boxes,
+    text_panels,
+    face_panels,
+    body_panels,
+    face_bodies,
+    page_w,
+    page_h,
+):
+    """Build the HeteroData graph for one page.
+
+    Boxes are [x1, y1, x2, y2] in pixels of the page image passed to
+    `score_speaker_edges`. `*_panels` hold the panel index of each node
+    (-1 when outside every panel) and `face_bodies` the body index of each
+    face (-1 when the face has no body).
+    """
+    data = HeteroData()
+    diag_len = math.sqrt(page_w ** 2 + page_h ** 2)
+
+    for rtype, boxes in (
+        ("text", text_boxes),
+        ("face", face_boxes),
+        ("body", body_boxes),
+        ("panel", panel_boxes),
+    ):
+        data[rtype].abs_boxes = _boxes_tensor(boxes)
+        data[rtype].x = _spatial_features(boxes, page_w, page_h)
+
+    candidate_edges, edge_attrs = [], []
+    for t_idx, t_box in enumerate(text_boxes):
+        t_pid = text_panels[t_idx]
+        t_center = ((t_box[0] + t_box[2]) / 2.0, (t_box[1] + t_box[3]) / 2.0)
+        for b_idx, b_box in enumerate(body_boxes):
+            b_pid = body_panels[b_idx]
+            b_center = ((b_box[0] + b_box[2]) / 2.0, (b_box[1] + b_box[3]) / 2.0)
+            dist = math.sqrt(
+                (t_center[0] - b_center[0]) ** 2 + (t_center[1] - b_center[1]) ** 2
+            ) / (diag_len + 1e-6)
+
+            if t_pid == -1 or b_pid == -1:
+                crosspanel_flag = 0.5  # panel membership unknown
+            elif t_pid == b_pid:
+                crosspanel_flag = 0.0  # same panel
+            else:
+                crosspanel_flag = 1.0  # different panels
+
+            candidate_edges.append([t_idx, b_idx])
+            edge_attrs.append([dist, crosspanel_flag])
+
+    data[SPEAKER_EDGE].edge_index = _edge_index(candidate_edges)
+    data[SPEAKER_EDGE].edge_attr = (
+        torch.tensor(edge_attrs, dtype=torch.float)
+        if edge_attrs
+        else torch.empty((0, 2), dtype=torch.float)
+    )
+
+    for rtype, panel_ids in (
+        ("text", text_panels),
+        ("face", face_panels),
+        ("body", body_panels),
+    ):
+        data[(rtype, "inside", "panel")].edge_index = _edge_index(
+            [[i, p] for i, p in enumerate(panel_ids) if p != -1]
+        )
+    data[("face", "belongs_to", "body")].edge_index = _edge_index(
+        [[f, b] for f, b in enumerate(face_bodies) if b != -1]
+    )
+    return data
+
+
+@torch.no_grad()
+def score_speaker_edges(model, graph, image, device, distance_penalty=True):
+    """Score every text-body edge of `graph` on the full-size page `image`.
+
+    Returns (raw_probabilities, probabilities) as CPU tensors aligned with
+    graph[SPEAKER_EDGE].edge_index. `probabilities` applies the notebook's
+    distance post-processing when `distance_penalty` is true.
+    """
+    scaled_w = int(image.width * SCALE_FACTOR)
+    scaled_h = int(image.height * SCALE_FACTOR)
+    resized_img = image.resize((scaled_w, scaled_h), Image.Resampling.BILINEAR)
+
+    mean = torch.tensor(IMAGENET_MEAN, device=device).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, device=device).view(1, 3, 1, 1)
+    img_tensor = (TF.to_tensor(resized_img).unsqueeze(0).to(device) - mean) / std
+
+    scaled_graph = graph.clone()
+    for rtype in NODE_TYPES:
+        scaled_graph[rtype].abs_boxes = scaled_graph[rtype].abs_boxes * SCALE_FACTOR
+    scaled_graph = scaled_graph.to(device)
+
+    logits = model(scaled_graph, img_tensor)
+    if logits.numel() == 0:
+        empty = torch.empty(0)
+        return empty, empty
+
+    raw_probabilities = torch.sigmoid(logits)
+    if not distance_penalty:
+        return raw_probabilities.cpu(), raw_probabilities.cpu()
+
+    edge_attr = scaled_graph[SPEAKER_EDGE].edge_attr
+    dist, crosspanel_flag = edge_attr[:, 0], edge_attr[:, 1]
+    adjusted_logits = logits - DIST_PENALTY_STRENGTH * dist * (0.5 + crosspanel_flag)
+    far_and_unsure = (
+        (dist > DIST_HARD_CUTOFF)
+        & (crosspanel_flag >= 0.5)
+        & (logits < CONFIDENCE_OVERRIDE)
+    )
+    adjusted_logits = torch.where(
+        far_and_unsure, torch.full_like(adjusted_logits, -10.0), adjusted_logits
+    )
+    return raw_probabilities.cpu(), torch.sigmoid(adjusted_logits).cpu()

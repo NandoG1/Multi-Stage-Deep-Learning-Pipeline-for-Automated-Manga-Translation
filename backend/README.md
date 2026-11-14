@@ -8,7 +8,46 @@ Library endpoints require a valid JWT access token in the `Authorization: Bearer
 
 ## Translate
 
-`POST /kai/manga/translate` accepts `files` (one PDF or multiple PNG/JPG/JPEG images, without mixing PDFs and images). Translation currently returns HTTP 501 because the AI translation pipeline and its translated-output contract are not configured; it does not report a successful translation or create a translated PDF.
+`POST /kai/manga/translate` accepts `files` (one PDF or multiple PNG/JPG/JPEG images, without mixing PDFs and images). The pipeline currently runs:
+
+1. Element detection with YOLO (`models/best.pt`, override with `YOLO_MODEL_PATH`): panel, text, face, body, onomatopoeia.
+2. Reading order: duplicate boxes of the same class are merged, then panels and the texts inside each panel are ordered right to left and top to bottom. A landscape page is treated as a two-page spread and its right page is read first.
+3. OCR with the fine-tuned manga-ocr, exported to ONNX and INT8-quantized (`models/encoder_model_quantized.onnx` and `models/decoder_model_quantized.onnx`, override the folder with `OCR_MODEL_DIR`): each text box is cropped with 10 px padding and read with beam search (4 beams), giving `ja` on every text.
+4. Speaker-to-text with GATv2 (`models/manga_gatv2_speaker_attributor.pt`, override with `GATV2_MODEL_PATH`): each text is linked to the most likely character, or to none when the best score is below the threshold.
+5. Panel tagging with the fine-tuned WD EVA02 tagger (`models/tagger_fp16.safetensors`, override with `TAGGER_MODEL_PATH`): each panel gets up to 10 Danbooru tags with probability above 0.8.
+
+6. Translation with Qwen3.5 (`Qwen/Qwen3.5-2B`, override with `LLM_MODEL`; a LoRA adapter can be added with `LLM_ADAPTER`): the stage results are combined into one record per page (`llm_pages`) and translated with the research prompt format (`[t01] terjemahan` per line, `full` context level by default, `LLM_LEVEL` to change). Lines the model skips are translated again one by one. The result is stored as `translation` on every text.
+
+7. Inpainting with LaMa (`models/generator_fp16.safetensors`) on a 1170 px high grayscale render of the page; the cleaned page replaces the original in the output PDF (pages with nothing to erase are kept as they are). Only texts that received a translation are erased, so a failed OCR or translation leaves the Japanese instead of a blank. Text in a bright balloon is erased glyph by glyph (dark components inside the box, grown towards the furigana side), which keeps balloon outlines, panel borders and nearby sound effects intact; text on artwork or dark backgrounds erases its whole box. Onomatopoeia are not erased while they are not translated (`INPAINT_ONOMATOPOEIA`). It needs the LaMa repository, which is not vendored; clone it once into `backend/third_party` (ignored by git):
+
+```
+git clone https://github.com/advimman/lama.git third_party/lama
+git -C third_party/lama checkout 786f5936b27fb3dacd2b1ad799e4de968ea697e7
+```
+
+8. Typography analysis (`app/ml/typography.py`, runs right after OCR on the original page): Canny edges and OpenCV estimate, per text, the Japanese character size, the stroke thickness (2 × ink area / edge length), the font weight (`bold` when stroke / size ≥ 0.105) and the ink and background gray levels. Sizes far from the page median (punctuation-only text, text over artwork) are replaced by the median. Stored as `typography` on every text.
+9. Text rendering and automated typesetting (`app/ml/typesetter.py`, ported from the research repo): on the cleaned page the balloon interior around each text is found by flood fill (larger search windows for narrow vertical boxes, balloons cut by the page edge allowed; leaking, non-convex or drawing-filled areas are rejected). Without a balloon the white area connected to the box is used, or the box itself for text on artwork or dark backgrounds. The largest font size that fits is found by binary search with line widths following the balloon shape; lines share one centre axis, words shorter than 7 letters and names are not hyphenated, and a hyphenated layout must beat the unhyphenated one by 3 px per hyphen (Indonesian rules via pyphen). Text is drawn in Comic Neue Regular or Bold (`app/assets/fonts`, SIL OFL) chosen from the typography weight, capped at 1.2 × the original character size, in the original ink colour, with an outline when it is not inside a clean bright balloon. Symbols the font lacks (♪, ☆, full-width punctuation) are mapped or dropped instead of drawing empty boxes, and texts never overlap: balloons are placed first and later texts avoid the area already used.
+
+The frontend reaches the backend through the Next.js rewrite proxy (`/backend/*`). `frontend/next.config.ts` raises its `proxyTimeout` (30 s by default, far shorter than a translation) and `proxyClientMaxBodySize` (10 MB by default, larger uploads are cut silently) for this.
+
+The PDF response is the translated manga. Set `DRAW_DETECTIONS` / `DRAW_SPEAKERS` in `app/routes/manga.py` to `True` to draw the detection boxes and speaker links on top for debugging.
+
+To test with a hosted model instead of the local Qwen, set an OpenAI-compatible endpoint in `backend/.env.local` (ignored by git; do not put keys in `.env`, which is committed), for example Gemini:
+
+```
+LLM_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+LLM_API_MODEL=gemini-3-flash-preview
+LLM_API_KEY=<your Gemini API key>
+```
+
+Optional: `LLM_API_TEMPERATURE`, `LLM_API_REASONING_EFFORT`, `LLM_API_MAX_TOKENS` (default 8192). Hosted APIs receive the page text, so do not send Manga109 pages to them without your supervisor's approval (Manga109 license).
+
+The tagger, OCR, and LLM download files from Hugging Face on first load (the tagger's model config, manga-ocr's `vocab.txt`, and the Qwen model of about 4.6 GB); afterwards the local cache is used. Without a CUDA build of PyTorch the LLM runs on the CPU in float32 and needs about 8 GB of RAM.
+
+By default the response is a preview PDF with the detections, reading order, and speaker links drawn on each page. Add `?format=json` to receive:
+
+- `pages`: the per-page structure every stage extends; its fields are documented in `build_page_layout` in `app/routes/manga.py`. All boxes are `[x0, y0, x1, y1]` in PDF points of the page.
+- `llm_pages`: the same results combined into the page records the translation LLM expects (`build_llm_pages`). Texts with empty OCR output are left out.
 
 ## List
 

@@ -40,6 +40,14 @@ class Config:
         'YOLO_MODEL_PATH',
         str(Path(__file__).resolve().parent.parent / 'models' / 'best.pt'),
     )
+    GATV2_MODEL_PATH = os.getenv(
+        'GATV2_MODEL_PATH',
+        str(
+            Path(__file__).resolve().parent.parent
+            / 'models'
+            / 'manga_gatv2_speaker_attributor.pt'
+        ),
+    )
 
     # JWT Settings
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
