@@ -14,7 +14,7 @@ export function AppLogo(props: SVGProps<SVGSVGElement>) {
       aria-hidden="true"
       {...props}
     >
-      <circle cx="512" cy="512" r="440" fill="var(--primary)" />
+      <rect x="72" y="72" width="880" height="880" fill="var(--primary)" />
       <path d={LOGO_PATH_DATA} fill="var(--primary-foreground)" />
     </svg>
   );
@@ -44,10 +44,9 @@ export function FaviconLogo() {
 
     const updateFavicon = () => {
       const styles = getComputedStyle(document.documentElement);
-      const background = readThemeColor(context, styles.getPropertyValue("--background").trim());
       const primary = readThemeColor(context, styles.getPropertyValue("--primary").trim());
-      const foreground = readThemeColor(context, styles.getPropertyValue("--foreground").trim());
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><circle cx="512" cy="512" r="440" fill="${background}" stroke="${primary}" stroke-width="80"/><path d="${LOGO_PATH_DATA}" fill="${foreground}"/></svg>`;
+      const primaryForeground = readThemeColor(context, styles.getPropertyValue("--primary-foreground").trim());
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect x="72" y="72" width="880" height="880" fill="${primary}"/><path d="${LOGO_PATH_DATA}" fill="${primaryForeground}"/></svg>`;
       const dataUri = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 
       let link = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');

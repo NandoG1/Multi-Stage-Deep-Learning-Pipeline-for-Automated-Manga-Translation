@@ -46,18 +46,20 @@ export interface ButtonLinkProps extends Omit<
 type Ripple = { id: number; x: number; y: number; size: number };
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-primary-foreground hover:bg-primary/90",
-  secondary: "border border-border bg-card text-foreground hover:border-border",
-  ghost: "text-muted-foreground hover:text-foreground hover:bg-muted/60",
+  primary:
+    "bg-primary text-primary-foreground hover:bg-foreground hover:text-background disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100",
+  secondary:
+    "border border-foreground bg-card text-foreground hover:bg-foreground hover:text-background",
+  ghost: "text-foreground hover:bg-foreground hover:text-background",
   outline:
-    "border border-border bg-transparent text-foreground hover:bg-muted/60",
+    "border border-foreground bg-transparent text-foreground hover:bg-foreground hover:text-background",
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-xs gap-1.5 rounded-full",
-  md: "h-10 px-5 text-sm gap-2 rounded-full",
-  lg: "h-12 px-6 text-base gap-2 rounded-full",
-  icon: "h-8 w-8 rounded-lg",
+  sm: "h-8 px-3 text-xs gap-1.5 ",
+  md: "h-10 px-5 text-sm gap-2 ",
+  lg: "h-12 px-6 text-base gap-2 ",
+  icon: "h-8 w-8 ",
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -65,7 +67,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     {
       variant = "primary",
       size = "md",
-      pressScale = 0.93,
+      pressScale = 0.98,
       ripple = false,
       className,
       children,
@@ -75,7 +77,6 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ref,
   ) {
     const reduce = useReducedMotion();
-    const canHover = useHoverCapable();
     const [ripples, setRipples] = useState<Ripple[]>([]);
     const nextId = useRef(0);
 
@@ -105,13 +106,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type="button"
         whileTap={reduce ? undefined : { scale: pressScale }}
-        whileHover={reduce || !canHover ? undefined : { scale: 1.02 }}
         transition={SPRING_PRESS}
         onPointerDown={handlePointerDown}
         className={cn(
-          "inline-flex items-center justify-center font-medium select-none",
-          "transition-colors",
-          "disabled:pointer-events-none disabled:opacity-50",
+          "inline-flex items-center justify-center font-semibold select-none outline-none",
+          "transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          "disabled:pointer-events-none disabled:opacity-45",
           ripple && "relative overflow-hidden",
           VARIANT_CLASS[variant],
           SIZE_CLASS[size],
@@ -120,12 +120,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         {...rest}
       >
         {ripple && !reduce ? (
-          <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+          <span className="pointer-events-none absolute inset-0 overflow-hidden ">
             <AnimatePresence>
               {ripples.map((r) => (
                 <motion.span
                   key={r.id}
-                  className="absolute rounded-full bg-current"
+                  className="absolute bg-current"
                   style={{
                     left: r.x,
                     top: r.y,

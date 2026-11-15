@@ -271,7 +271,7 @@ function HorizontalInlineSlider({
       onPointerCancel={endGesture}
       onLostPointerCapture={endGesture}
       className={cn(
-        "relative h-10 w-full touch-none select-none overflow-hidden rounded-lg bg-muted",
+        "relative h-10 w-full touch-none select-none overflow-hidden bg-muted",
         TOUCH_GESTURE_CLASS,
         options.disabled
           ? "pointer-events-none opacity-50"
@@ -281,10 +281,10 @@ function HorizontalInlineSlider({
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-[2px] inset-y-0 overflow-hidden rounded-lg"
+        className="pointer-events-none absolute inset-x-[2px] inset-y-0 overflow-hidden "
       >
         <motion.div
-          className="absolute inset-0 rounded-lg bg-primary/15"
+          className="absolute inset-0 bg-primary/15"
           style={{ x: fillX }}
         />
       </div>
@@ -304,7 +304,7 @@ function HorizontalInlineSlider({
         {ticks.map((left) => (
           <span
             key={left}
-            className="absolute top-1/2 size-1 -translate-y-1/2 rounded-full bg-primary/40"
+            className="absolute top-1/2 size-1 -translate-y-1/2 bg-primary/40"
             style={{ left }}
           />
         ))}
@@ -316,9 +316,9 @@ function HorizontalInlineSlider({
         className="pointer-events-none absolute left-0 top-2 h-6 w-1 text-primary"
         style={{ x: handleX }}
       >
-        <motion.span className="absolute top-0 size-1 rounded-full bg-current" style={{ y: reduce ? 0 : capTop }} />
-        <motion.span className="absolute inset-y-0 w-1 rounded-full bg-current" style={{ opacity: stemOpacity }} />
-        <motion.span className="absolute bottom-0 size-1 rounded-full bg-current" style={{ y: reduce ? 0 : capBottom }} />
+        <motion.span className="absolute top-0 size-1 bg-current" style={{ y: reduce ? 0 : capTop }} />
+        <motion.span className="absolute inset-y-0 w-1 bg-current" style={{ opacity: stemOpacity }} />
+        <motion.span className="absolute bottom-0 size-1 bg-current" style={{ y: reduce ? 0 : capBottom }} />
       </motion.div>
       <button
         type="button"
@@ -341,7 +341,7 @@ function HorizontalInlineSlider({
             commit(next);
           }
         }}
-        className="absolute inset-0 cursor-inherit touch-none rounded-lg border-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+        className="absolute inset-0 cursor-inherit touch-none border-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       />
     </div>
   );

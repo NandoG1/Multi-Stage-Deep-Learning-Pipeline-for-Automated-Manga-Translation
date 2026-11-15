@@ -4,12 +4,13 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { translateCopy, type Copy, type Language } from "@/lib/translate-copy";
 
-type Language = "EN" | "ID";
 type LanguageContextValue = {
   language: Language;
   setLanguage: (language: Language) => void;
@@ -42,6 +43,11 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     window.dispatchEvent(new Event("kai-language-change"));
   }, []);
 
+  // Screen readers and the browser's own translate prompt read this.
+  useEffect(() => {
+    document.documentElement.lang = language === "ID" ? "id" : "en";
+  }, [language]);
+
   const value = useMemo(
     () => ({ language, setLanguage }),
     [language, setLanguage]
@@ -60,4 +66,9 @@ export function useLanguage() {
     throw new Error("useLanguage must be used within a LanguageProvider");
   }
   return context;
+}
+
+/** The interface text in the current language. */
+export function useCopy(): Copy {
+  return translateCopy[useLanguage().language];
 }

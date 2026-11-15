@@ -34,37 +34,12 @@ import {
   MorphPopoverTrigger,
 } from "@/components/motion/popover-morph";
 import { InlineSlider } from "@/components/motion/range-slider-inline";
+import { useLanguage } from "@/components/language-provider";
+import { localizeError, type Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
 
-export type MangaReaderLabels = {
-  page: string;
-  of: string;
-  next: string;
-  previous: string;
-  retry: string;
-  opening: string;
-  pageLoadError: string;
-  close: string;
-  enterFullscreen: string;
-  exitFullscreen: string;
-  reader: string;
-  displayMode: string;
-  singlePage: string;
-  continuous: string;
-  readingDirection: string;
-  rightToLeft: string;
-  leftToRight: string;
-  pageSizing: string;
-  fitHeight: string;
-  fitWidth: string;
-  zoom: string;
-  doublePage: string;
-  firstPageOffset: string;
-  details: string;
-  edit: string;
-  delete: string;
-  more: string;
-};
+/** The reader's words; they live in translate-copy.ts with the rest. */
+export type MangaReaderLabels = Copy["reader"];
 
 type ReaderMode = "page" | "continuous";
 type ReadingDirection = "rtl" | "ltr";
@@ -109,7 +84,7 @@ function ReaderControlPopover({
           size="icon"
           aria-label={label}
           title={label}
-          className="size-9 shrink-0 rounded-full"
+          className="shrink-0"
         >
           {icon}
         </Button>
@@ -118,7 +93,7 @@ function ReaderControlPopover({
         side="bottom"
         align="end"
         sideOffset={8}
-        className={cn("rounded-2xl", contentClassName)}
+        className={contentClassName}
       >
         {typeof children === "function" ? children(() => setOpen(false)) : children}
       </MorphPopoverContent>
@@ -160,6 +135,7 @@ export function MangaReader({
   keyboardScope?: "global" | "focus";
   className?: string;
 }) {
+  const { language } = useLanguage();
   const totalPages = Math.max(1, pageCount ?? 1);
   const stageRef = useRef<HTMLDivElement>(null);
   const pageFrameRef = useRef<HTMLDivElement>(null);
@@ -246,10 +222,11 @@ export function MangaReader({
         if (mountedRef.current) {
           setPageErrors((current) => ({
             ...current,
-            [pageNumber]:
-              requestError instanceof Error && requestError.message
-                ? requestError.message
-                : labels.pageLoadError,
+            [pageNumber]: localizeError(
+              requestError,
+              language,
+              labels.pageLoadError,
+            ),
           }));
         }
       } finally {
@@ -257,7 +234,7 @@ export function MangaReader({
         if (mountedRef.current) setLoading(pageNumber, false);
       }
     },
-    [labels.pageLoadError, loadPageImage, setLoading, totalPages],
+    [labels.pageLoadError, language, loadPageImage, setLoading, totalPages],
   );
 
   // Load the current page, then the next one so turning feels instant.
@@ -733,7 +710,6 @@ export function MangaReader({
             type="button"
             variant="outline"
             size="sm"
-            className="rounded-full"
             onClick={() => retryPage(pageNumber)}
           >
             {labels.retry}
@@ -834,21 +810,21 @@ export function MangaReader({
       role="region"
       aria-label={labels.reader}
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-2xl bg-background",
+        "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden bg-card",
         className,
-        fullscreen && "fixed inset-0 z-[200] h-dvh w-screen rounded-none p-2 sm:p-4",
+        fullscreen && "fixed inset-0 z-[200] h-dvh w-screen bg-background p-2 sm:p-4",
         pseudoFullscreen &&
           "pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]",
       )}
     >
-      <header className="flex shrink-0 items-center gap-2 rounded-2xl bg-muted/60 py-1.5 pl-3 pr-1.5 sm:py-2 sm:pr-2">
-        <p className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>
+      <header className="flex shrink-0 items-center gap-2 border-2 border-foreground bg-card py-1 pl-3 pr-1">
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold" title={title}>
           {title}
         </p>
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {hasActions && (
             <>
-              <div className="hidden items-center gap-0.5 border-r border-border/70 pr-1.5 sm:flex">
+              <div className="hidden items-center gap-0.5 border-r border-foreground pr-1.5 sm:flex">
                 {actions.map((action) => (
                   <Button
                     key={action.key}
@@ -858,9 +834,8 @@ export function MangaReader({
                     aria-label={action.label}
                     title={action.label}
                     className={cn(
-                      "size-8 rounded-full",
                       action.destructive &&
-                        "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                        "text-destructive hover:bg-destructive hover:text-background",
                     )}
                     onClick={() => runAction(action.run)}
                   >
@@ -873,15 +848,15 @@ export function MangaReader({
                   label={labels.more}
                   icon={<MoreHorizontal />}
                   variant="ghost"
-                  contentClassName="w-48 p-1.5"
+                  contentClassName="w-52 p-0"
                 >
                   {(close) => actions.map((action) => (
                     <button
                       key={action.key}
                       type="button"
                       className={cn(
-                        "flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-sm hover:bg-muted",
-                        action.destructive && "text-destructive hover:bg-destructive/10",
+                        "flex min-h-11 w-full items-center gap-2 px-3 text-left text-sm font-medium outline-none transition-colors hover:bg-foreground hover:text-background focus-visible:bg-foreground focus-visible:text-background",
+                        action.destructive && "text-destructive hover:bg-destructive focus-visible:bg-destructive",
                       )}
                       onClick={() => {
                         close();
@@ -897,7 +872,7 @@ export function MangaReader({
           )}
           <ReaderControlPopover label={labels.displayMode} icon={<Settings2 />}>
             <div className="space-y-3.5">
-              <ControlGroup label={labels.displayMode}>
+              <ControlGroup label={labels.layout}>
                 <ControlOption
                   label={labels.singlePage}
                   selected={mode === "page" && !doublePage}
@@ -945,7 +920,7 @@ export function MangaReader({
                 />
               </ControlGroup>
               {mode === "page" && doublePage && (
-                <ControlGroup label={labels.firstPageOffset}>
+                <ControlGroup label={labels.spread}>
                   <ControlOption
                     label={labels.firstPageOffset}
                     selected={firstPageOffset}
@@ -973,7 +948,6 @@ export function MangaReader({
             size="icon"
             aria-label={fullscreen ? labels.exitFullscreen : labels.enterFullscreen}
             title={fullscreen ? labels.exitFullscreen : labels.enterFullscreen}
-            className="size-9 rounded-full"
             onClick={() => void toggleFullscreen()}
           >
             {fullscreen ? <Minimize /> : <Maximize />}
@@ -985,7 +959,6 @@ export function MangaReader({
               size="icon"
               aria-label={labels.close}
               title={labels.close}
-              className="size-9 rounded-full"
               onClick={() => {
                 exitFullscreen();
                 onClose();
@@ -1000,7 +973,7 @@ export function MangaReader({
       {mode === "page" ? (
         <div
           ref={pageFrameRef}
-          className="relative flex min-h-0 flex-1 overflow-hidden rounded-2xl bg-neutral-950"
+          className="relative flex min-h-0 flex-1 overflow-hidden border-2 border-foreground bg-neutral-950"
         >
           <div
             ref={setViewport}
@@ -1097,8 +1070,8 @@ export function MangaReader({
               className={cn(
                 "pointer-events-none absolute inset-y-0 flex w-[22%] items-center text-white/80 transition-opacity duration-200",
                 side === "left"
-                  ? "left-0 justify-start bg-gradient-to-r from-white/5 to-transparent pl-3 sm:pl-6"
-                  : "right-0 justify-end bg-gradient-to-l from-white/5 to-transparent pr-3 sm:pr-6",
+                  ? "left-0 justify-start bg-white/[0.06] pl-3 sm:pl-6"
+                  : "right-0 justify-end bg-white/[0.06] pr-3 sm:pr-6",
                 hoverSide === side && canTurnFrom(side) ? "opacity-100" : "opacity-0",
               )}
             >
@@ -1109,7 +1082,7 @@ export function MangaReader({
           ))}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden rounded-2xl bg-neutral-950">
+        <div className="flex min-h-0 flex-1 overflow-hidden border-2 border-foreground bg-neutral-950">
           <aside className="flex w-12 shrink-0 border-r border-white/10 bg-neutral-900/60 p-1.5 sm:w-14">
             <InlineSlider
               label={labels.page}
@@ -1164,14 +1137,14 @@ export function MangaReader({
       )}
 
       {mode === "page" && (
-        <footer className="flex shrink-0 items-center gap-2 rounded-2xl bg-muted/60 p-2">
+        <footer className="flex shrink-0 items-center gap-2 border-2 border-foreground bg-card p-1.5">
           <Button
             type="button"
             variant="outline"
             size="icon"
             aria-label={sideLabel("left")}
             disabled={!canTurnFrom("left")}
-            className="size-10 shrink-0 rounded-full sm:size-9"
+            className="size-10 shrink-0 sm:size-9"
             onClick={() => changeFromPhysicalSide("left")}
           >
             <ChevronLeft />
@@ -1198,7 +1171,7 @@ export function MangaReader({
             size="icon"
             aria-label={sideLabel("right")}
             disabled={!canTurnFrom("right")}
-            className="size-10 shrink-0 rounded-full sm:size-9"
+            className="size-10 shrink-0 sm:size-9"
             onClick={() => changeFromPhysicalSide("right")}
           >
             <ChevronRight />
@@ -1220,8 +1193,8 @@ function ControlGroup({
 }) {
   return (
     <div className="space-y-1">
-      <p className="px-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
-      <div className="space-y-0.5 rounded-xl border border-border/70 bg-card p-1">{children}</div>
+      <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+      <div className="border border-foreground bg-card">{children}</div>
     </div>
   );
 }
@@ -1239,13 +1212,14 @@ function ControlOption({
     <button
       type="button"
       aria-pressed={selected}
-      className={`flex min-h-10 w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted ${
-        selected ? "bg-muted font-medium text-foreground" : "text-muted-foreground"
-      }`}
+      className={cn(
+        "flex min-h-10 w-full items-center justify-between gap-3 border-b border-border px-3 py-2 text-left text-sm outline-none transition-colors last:border-b-0 hover:bg-foreground hover:text-background focus-visible:bg-foreground focus-visible:text-background",
+        selected ? "bg-muted font-semibold text-foreground" : "text-muted-foreground",
+      )}
       onClick={onClick}
     >
       {label}
-      {selected && <span className="size-2 rounded-full bg-primary" />}
+      {selected && <span aria-hidden="true" className="size-2.5 shrink-0 bg-primary" />}
     </button>
   );
 }

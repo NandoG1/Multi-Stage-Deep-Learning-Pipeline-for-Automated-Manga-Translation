@@ -261,7 +261,7 @@ export function Table<T>({
   return (
     <div
       className={cn(
-        "w-full overflow-hidden rounded-[24px] border border-border bg-card text-sm",
+        "w-full overflow-hidden border border-border bg-card text-sm",
         className,
       )}
     >
@@ -390,7 +390,7 @@ export function Table<T>({
                       // instantly, and a fading row showed through the
                       // filler cell as a lagging, "jelly" right edge.
                       className={cn(
-                        "group border-border/60 border-b",
+                        "group border-border border-b",
                         "data-[selected=true]:bg-muted",
                         onRowClick && "cursor-pointer hover:bg-muted",
                       )}

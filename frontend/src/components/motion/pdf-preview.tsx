@@ -18,7 +18,7 @@ export function PdfPreview({
     : src;
 
   return (
-    <div className="overflow-hidden rounded-2xl bg-muted/20 shadow-sm">
+    <div className="overflow-hidden bg-muted/20 shadow-sm">
       <iframe
         src={previewSrc}
         title={title}

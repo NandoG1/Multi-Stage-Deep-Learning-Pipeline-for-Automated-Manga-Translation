@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Check, FileText, LoaderCircle, Sparkles } from "lucide-react";
+import { Check, LoaderCircle, Plus } from "lucide-react";
 import { AnimatedToastStack, useAnimatedToastStack } from "@/components/motion/animated-toast-stack";
 import { AttachmentUpload, type AttachmentUploadItem } from "@/components/motion/attachment-upload";
 import { StatefulButton, type ButtonState } from "@/components/motion/button";
@@ -10,38 +10,35 @@ import {
   CenterMorphModal,
   CenterMorphModalContent,
 } from "@/components/motion/center-morph-modal";
-import {
-  MorphSelect,
-  MorphSelectContent,
-  MorphSelectItem,
-  MorphSelectTrigger,
-  MorphSelectValue,
-} from "@/components/motion/select-morph";
 import { PdfBlobReader } from "@/components/library/pdf-blob-reader";
+import { SelectField } from "@/components/select-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useLanguage } from "@/components/language-provider";
+import { useCopy, useLanguage } from "@/components/language-provider";
 import { getAuthSession } from "@/lib/auth";
 import { apiBlobRequest, apiRequest } from "@/lib/api";
-import { readerCopy } from "@/lib/reader-copy";
-import { translateCopy } from "@/lib/translate-copy";
+import {
+  localizeError,
+  type Copy,
+  type MangaStatus,
+} from "@/lib/translate-copy";
 
-type ImageSortOrder = "upload" | "name-asc" | "name-desc";
-type MangaStatus = "Reading" | "On-Hold" | "Dropped" | "Plan to Read" | "Completed";
+/** "custom" is what the order becomes once you drag a page yourself. */
+type ImageSortOrder = "upload" | "name-asc" | "name-desc" | "custom";
 
-const MANGA_STATUSES: { value: MangaStatus; labelKey: keyof typeof translateCopy.EN }[] = [
-  { value: "Reading", labelKey: "reading" },
-  { value: "On-Hold", labelKey: "onHold" },
-  { value: "Dropped", labelKey: "dropped" },
-  { value: "Plan to Read", labelKey: "planToRead" },
-  { value: "Completed", labelKey: "completedStatus" },
+const MANGA_STATUSES: MangaStatus[] = [
+  "Reading",
+  "On-Hold",
+  "Dropped",
+  "Plan to Read",
+  "Completed",
 ];
 
 function sortAttachments(
   items: AttachmentUploadItem[],
   order: ImageSortOrder,
 ) {
-  if (order === "upload") return items;
+  if (order === "upload" || order === "custom") return items;
   const direction = order === "name-asc" ? 1 : -1;
   return items
     .map((item, index) => ({ item, index }))
@@ -56,10 +53,42 @@ function sortAttachments(
     .map(({ item }) => item);
 }
 
+/**
+ * States the one thing KAI does: Japanese in, Indonesian out. The two cells
+ * meet on a diagonal gutter, the way manga panels are cut.
+ */
+function LanguageDirection({ text }: { text: Copy["translate"] }) {
+  return (
+    <div
+      role="group"
+      aria-label={text.directionSummary}
+      className="flex border-b-2 border-foreground bg-card"
+    >
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 bg-foreground py-3 pl-4 pr-8 text-background [clip-path:polygon(0_0,100%_0,calc(100%-1.5rem)_100%,0_100%)] sm:pl-6">
+        <span className="text-xs font-medium opacity-75">{text.from}</span>
+        <span lang="ja" className="lettering text-2xl sm:text-[1.75rem]">
+          {text.sourceLanguageNative}
+        </span>
+        <span className="text-xs font-medium">{text.sourceLanguage}</span>
+      </div>
+      <div className="-ml-4 flex min-w-0 flex-[1.35] flex-col justify-center gap-0.5 bg-primary py-3 pl-10 pr-4 text-foreground [clip-path:polygon(1.5rem_0,100%_0,100%_100%,0_100%)] dark:text-primary-foreground sm:pr-6">
+        <span className="text-xs font-medium opacity-80">{text.to}</span>
+        <span lang="id" className="lettering text-lg leading-tight sm:text-[1.75rem]">
+          {text.targetLanguageNative}
+        </span>
+        {text.targetLanguage ? (
+          <span className="text-xs font-medium">{text.targetLanguage}</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export default function TranslatePage() {
   const router = useRouter();
   const { language } = useLanguage();
-  const text = translateCopy[language];
+  const copy = useCopy();
+  const text = copy.translate;
   const [attachments, setAttachments] = useState<AttachmentUploadItem[]>([]);
   const [imageSortOrder, setImageSortOrder] = useState<ImageSortOrder>("upload");
   const [translateState, setTranslateState] = useState<ButtonState>("idle");
@@ -110,11 +139,19 @@ export default function TranslatePage() {
   };
 
   const handleAttachmentsReorder = (items: AttachmentUploadItem[]) => {
-    setImageSortOrder("upload");
+    setImageSortOrder("custom");
     setAttachments(items);
     clearGeneratedPdf();
     setError("");
     setTranslateState("idle");
+  };
+
+  const handleSortOrderChange = (value: string) => {
+    if (value !== "upload" && value !== "name-asc" && value !== "name-desc") return;
+    setImageSortOrder(value);
+    clearGeneratedPdf();
+    setTranslateState("idle");
+    setAttachments((current) => sortAttachments(current, value));
   };
 
   const handleFilesAdded = (items: AttachmentUploadItem[], files: File[]) => {
@@ -162,7 +199,7 @@ export default function TranslatePage() {
     files.forEach((file) => formData.append("files", file));
     const toastId = showToast({
       title: text.toastLoading,
-      description: `${files.length} ${files.length === 1 ? "file" : "files"}`,
+      description: text.filesCount(files.length),
       status: "loading",
       duration: 0,
     });
@@ -183,17 +220,17 @@ export default function TranslatePage() {
       setTranslateState("success");
       updateToast(toastId, {
         title: text.toastReady,
-        description: text.prototypeNotice,
+        description: text.toastReadyDescription,
         status: "success",
         duration: 7000,
       });
     } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : text.toastError;
+      const message = localizeError(requestError, language);
       setError(message);
       setTranslateState("error");
       updateToast(toastId, {
         title: message,
+        description: undefined,
         status: "error",
         duration: 6000,
       });
@@ -252,8 +289,7 @@ export default function TranslatePage() {
         "/library?sort_by=created_date&order=desc&notice=manga-added",
       );
     } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : text.toastError;
+      const message = localizeError(requestError, language);
       setAddError(message);
       showToast({ title: message, status: "error" });
     } finally {
@@ -266,22 +302,20 @@ export default function TranslatePage() {
     attachments.every((attachment) => attachment.kind === "image");
 
   return (
-    <main className="mx-auto w-full max-w-[1240px] px-5 pb-20 pt-10 sm:px-8 sm:pt-20">
-      <section className="grid items-center gap-10 lg:grid-cols-[1.03fr_0.97fr] lg:gap-16">
-        <div className="relative">
-          <h1 className="max-w-[680px] text-balance text-[clamp(2.45rem,10vw,5.7rem)] font-semibold leading-[0.98] tracking-[-0.075em] lg:text-[clamp(3rem,7vw,5.7rem)]">
+    <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 pb-20 pt-8 sm:px-8 sm:pt-14">
+      <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14">
+        <section className="lg:sticky lg:top-24 lg:pt-3">
+          <h1 className="lettering text-balance text-[clamp(2.1rem,7.4vw,3.5rem)]">
             {text.headline}
-            <br />
-            <span className="text-primary">{text.accent}</span>
           </h1>
-          <p className="mt-6 max-w-[490px] text-base leading-7 text-muted-foreground sm:text-lg">
+          <p className="mt-5 max-w-[46ch] text-base leading-7 text-muted-foreground">
             {text.description}
           </p>
-        </div>
+        </section>
 
-        <div className="relative">
-          <div className="absolute -right-6 -top-8 size-36 rounded-full bg-primary/10 blur-3xl" aria-hidden="true" />
-          <div className="relative rounded-[28px] border border-border bg-card p-3 shadow-[0_24px_80px_-48px_rgba(24,24,27,0.28)] sm:p-5">
+        <section className="panel">
+          <LanguageDirection text={text} />
+          <div className="p-4 sm:p-6">
             <AttachmentUpload
               value={attachments}
               onValueChange={handleAttachmentsChange}
@@ -293,162 +327,139 @@ export default function TranslatePage() {
               maxFiles={100}
               maxFileSize={100 * 1024 * 1024}
               maxTotalFileSize={100 * 1024 * 1024}
-              title={text.uploadTitle}
-              description={text.formats}
-              attachmentsLabel={text.done}
-              reorderLabel={text.reorderImage}
-              classNames={{
-                dropzone: "min-h-[250px] rounded-[21px] bg-muted/45 hover:bg-muted/70 sm:min-h-[290px]",
-                list: "mt-3 space-y-2",
-                row: "rounded-2xl border-border bg-background",
-              }}
+              itemNoun="pages"
+              classNames={{ dropzone: "min-h-[230px] sm:min-h-[270px]" }}
+              toolbar={
+                canSortImages ? (
+                  <SelectField
+                    value={imageSortOrder}
+                    ariaLabel={text.imageOrder}
+                    label={text.customOrder}
+                    className="w-44 max-w-[60%]"
+                    contentClassName="w-48"
+                    align="end"
+                    triggerClassName="h-9"
+                    options={[
+                      { value: "upload", label: text.uploadOrder },
+                      { value: "name-asc", label: text.nameAscending },
+                      { value: "name-desc", label: text.nameDescending },
+                    ]}
+                    onValueChange={handleSortOrderChange}
+                  />
+                ) : null
+              }
             />
 
-            {canSortImages && (
-              <label className="mt-3 flex items-center justify-between gap-3 text-sm">
-                <span className="font-medium text-foreground">{text.imageOrder}</span>
-                <select
-                  value={imageSortOrder}
-                  onChange={(event) => {
-                    const order = event.currentTarget.value;
-                    if (
-                      order === "upload" ||
-                      order === "name-asc" ||
-                      order === "name-desc"
-                    ) {
-                      setImageSortOrder(order);
-                      clearGeneratedPdf();
-                      setTranslateState("idle");
-                      setAttachments((current) =>
-                        sortAttachments(current, order),
-                      );
-                    }
-                  }}
-                  className="h-10 rounded-xl border border-border/70 bg-card px-3 text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <option value="upload">{text.uploadOrder}</option>
-                  <option value="name-asc">{text.nameAscending}</option>
-                  <option value="name-desc">{text.nameDescending}</option>
-                </select>
-              </label>
+            {error && (
+              <p
+                role="alert"
+                className="mt-4 border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {error}
+              </p>
             )}
-
-            {error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}
             <StatefulButton
-              className="mt-3 h-12 w-full rounded-2xl text-sm font-semibold"
+              className="mt-5 h-12 w-full text-base"
               size="lg"
               state={translateState}
               loadingText={text.translating}
               successText={text.completed}
-              errorText={text.tryAgain}
-              icon={<ArrowRight className="size-4" />}
+              errorText={copy.common.tryAgain}
               onClick={handleTranslate}
               disabled={files.length === 0}
             >
               {text.translate}
             </StatefulButton>
-            <p className="mt-3 text-center text-[11px] text-muted-foreground">{text.formats}</p>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
       {generatedPdf && previewUrl && (
-        <section
-          ref={previewSectionRef}
-          className="mt-10 scroll-mt-24 rounded-[28px] border border-border bg-card p-3 shadow-sm sm:mt-14 sm:p-5"
-        >
-          <div className="mb-4 flex flex-col gap-3 rounded-2xl bg-muted/55 p-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
-                <FileText className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-semibold tracking-tight">{text.previewTitle}</h2>
-                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {generatedPdf.filename} · {text.previewDescription}
-                </p>
-              </div>
+        <section ref={previewSectionRef} className="panel mt-10 scroll-mt-24 sm:mt-14">
+          <header className="flex flex-col gap-3 border-b-2 border-foreground p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <div className="min-w-0">
+              <h2 className="lettering text-xl">{text.previewTitle}</h2>
+              <p className="mt-1.5 text-sm text-muted-foreground">
+                {text.previewDescription}
+              </p>
             </div>
             <Button
               type="button"
+              size="lg"
               onClick={openAddModal}
               disabled={addedToLibrary}
-              className="h-11 w-full shrink-0 rounded-xl sm:h-10 sm:w-auto"
+              className="w-full shrink-0 sm:w-auto"
             >
-              {addedToLibrary ? <Check /> : <Sparkles />}
+              {addedToLibrary ? <Check /> : <Plus />}
               {addedToLibrary ? text.addedToLibrary : text.addToLibrary}
             </Button>
-          </div>
+          </header>
           {/* The library's reader, embedded in the page; its maximize button
               takes the whole reader fullscreen. */}
-          <PdfBlobReader
-            key={previewUrl}
-            pdf={generatedPdf.blob}
-            title={generatedPdf.filename}
-            labels={readerCopy[language]}
-            className="h-[min(80dvh,880px)] min-h-[420px] sm:min-h-[520px]"
-          />
+          <div className="p-2 sm:p-4">
+            <PdfBlobReader
+              key={previewUrl}
+              pdf={generatedPdf.blob}
+              title={generatedPdf.filename}
+              labels={copy.reader}
+              className="h-[min(80dvh,880px)] min-h-[420px] sm:min-h-[520px]"
+            />
+          </div>
         </section>
       )}
 
       <CenterMorphModal open={addModalOpen} onOpenChange={setAddModalOpen}>
         <CenterMorphModalContent
           ariaLabel={text.addTitle}
-          closeButtonLabel={text.closeModal}
-          className="w-full max-w-lg rounded-[28px] bg-card p-5 shadow-2xl sm:p-7"
+          className="w-full max-w-lg p-5 sm:p-7"
         >
-          <header className="mb-5 px-9 text-center">
-            <h2 className="text-xl font-semibold tracking-tight">{text.addTitle}</h2>
-          </header>
+          <h2 className="mb-5 pr-10 text-lg font-bold">{text.addTitle}</h2>
           <form className="space-y-4" onSubmit={handleAddToLibrary}>
-            <label className="block space-y-1.5 text-sm font-medium">
+            <label className="block space-y-1.5 text-sm font-semibold">
               {text.mangaName}
               <Input
                 value={addTitle}
                 onChange={(event) => setAddTitle(event.target.value)}
                 maxLength={150}
                 required
-                className="h-10 rounded-xl"
               />
             </label>
             <div className="space-y-1.5">
-              <p className="text-sm font-medium">
-                {text.status}
-              </p>
-              <MorphSelect
+              <p className="text-sm font-semibold">{text.status}</p>
+              <SelectField
                 value={addStatus}
+                ariaLabel={text.status}
+                contentClassName="w-56"
+                options={MANGA_STATUSES.map((status) => ({
+                  value: status,
+                  label: copy.status[status],
+                }))}
                 onValueChange={(value) => {
-                  if (MANGA_STATUSES.some((option) => option.value === value)) {
-                    setAddStatus(value as MangaStatus);
-                  }
+                  const next = MANGA_STATUSES.find((status) => status === value);
+                  if (next) setAddStatus(next);
                 }}
-                portal
-              >
-                <MorphSelectTrigger aria-label={text.status} className="h-10 w-full rounded-xl">
-                  <MorphSelectValue />
-                </MorphSelectTrigger>
-                <MorphSelectContent>
-                  {MANGA_STATUSES.map((option) => (
-                    <MorphSelectItem key={option.value} value={option.value}>
-                      {text[option.labelKey]}
-                    </MorphSelectItem>
-                  ))}
-                </MorphSelectContent>
-              </MorphSelect>
+              />
             </div>
-            {addError && <p role="alert" className="text-sm text-destructive">{addError}</p>}
+            {addError && (
+              <p
+                role="alert"
+                className="border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {addError}
+              </p>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="ghost"
-                className="h-10 rounded-full"
+                size="lg"
                 onClick={() => setAddModalOpen(false)}
               >
-                {text.cancel}
+                {copy.common.cancel}
               </Button>
               <Button
                 type="submit"
-                className="h-10 rounded-full"
+                size="lg"
                 disabled={savingManga || !addTitle.trim()}
               >
                 {savingManga ? <LoaderCircle className="animate-spin" /> : <Check />}
@@ -464,7 +475,7 @@ export default function TranslatePage() {
         onDismiss={dismissToast}
         position="top-center"
         placement="fixed"
-        classNames={{ root: "!top-[68px] lg:!top-[90px]" }}
+        classNames={{ root: "!top-[76px]" }}
         portal
       />
     </main>

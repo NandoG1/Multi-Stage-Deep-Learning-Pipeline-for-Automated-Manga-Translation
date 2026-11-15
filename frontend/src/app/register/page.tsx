@@ -4,32 +4,38 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { SignUpForm } from "@/components/motion/signup-form";
+import { useCopy, useLanguage } from "@/components/language-provider";
 import { apiRequest } from "@/lib/api";
 import { saveAuthSession, type AuthSession } from "@/lib/auth";
+import { localizeError } from "@/lib/translate-copy";
 
 export default function RegisterPage() {
   const router = useRouter();
-  const [error, setError] = useState<string>();
+  const { language } = useLanguage();
+  const copy = useCopy();
+  const text = copy.auth;
+  // Kept as the thrown error, not its text, so the message follows the
+  // language switch instead of freezing in the language it failed in.
+  const [failure, setFailure] = useState<unknown>(null);
   const [formKey, setFormKey] = useState(0);
-  
+
   useEffect(() => {
     return () => {
-      setError(undefined);
+      setFailure(null);
       setFormKey((k) => k + 1);
     };
   }, [])
 
   return (
-    <div className="flex flex-1 items-center justify-center py-12 px-4">
+    <main className="flex flex-1 items-center justify-center px-4 py-12">
       <SignUpForm
         key={formKey}
-        title="Create a new account"
-        description=""
-        submitLabel="Get started"
         strengthMeter={true}
-        errorMessage={error}
+        errorMessage={
+          failure ? localizeError(failure, language, text.registerFailed) : undefined
+        }
         onSubmit={async (values) => {
-          setError(undefined);
+          setFailure(null);
           try {
             const response = await apiRequest<AuthSession>("/kai/authentication/register", {
               method: "POST",
@@ -43,23 +49,22 @@ export default function RegisterPage() {
             saveAuthSession(response);
             router.push("/");
           } catch (err) {
-            const message = err instanceof Error ? err.message : "Registration failed.";
-            setError(message);
+            setFailure(err);
             throw err;
           }
         }}
         footer={
           <>
-            Already have an account?{" "}
+            {text.haveAccount}{" "}
             <Link
               href="/login"
-              className="font-medium text-foreground underline underline-offset-4 hover:text-primary transition-colors"
+              className="font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 outline-none transition-colors hover:text-primary focus-visible:text-primary"
             >
-              Log in
+              {copy.nav.logIn}
             </Link>
           </>
         }
       />
-    </div>
+    </main>
   );
 }

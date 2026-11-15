@@ -10,8 +10,10 @@ import {
   useMemo,
   useState,
 } from "react";
+import { useCopy } from "@/components/language-provider";
 import { StatefulButton } from "@/components/motion/button";
 import { Input } from "@/components/motion/input";
+import type { Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
 
 export type SignInStatus = "idle" | "loading" | "success" | "error";
@@ -46,6 +48,7 @@ export interface SignInFormProps {
   status?: SignInStatus;
   /** Form-level failure message, shown above the submit button. */
   errorMessage?: string;
+  /** Heading, description and button label default to the dictionary's. */
   title?: ReactNode;
   description?: ReactNode;
   submitLabel?: string;
@@ -61,17 +64,17 @@ const EMPTY_VALUES: SignInValues = {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function defaultValidate(values: SignInValues): SignInErrors {
+function defaultValidate(values: SignInValues, text: Copy["auth"]): SignInErrors {
   const errors: SignInErrors = {};
 
   if (!values.email.trim()) {
-    errors.email = "Enter your email.";
+    errors.email = text.emailRequired;
   } else if (!EMAIL_PATTERN.test(values.email)) {
-    errors.email = "That doesn't look like an email address.";
+    errors.email = text.emailInvalid;
   }
 
   if (!values.password) {
-    errors.password = "Enter your password.";
+    errors.password = text.passwordRequired;
   }
 
   return errors;
@@ -85,15 +88,19 @@ export function SignInForm({
   validate,
   status: statusProp,
   errorMessage,
-  title = "Welcome back",
-  description = "Log in to your account to continue.",
-  submitLabel = "Log in",
+  title,
+  description,
+  submitLabel,
   footer,
   className,
   classNames,
 }: SignInFormProps) {
   const reduce = useReducedMotion();
   const baseId = useId();
+  const copy = useCopy();
+  const text = copy.auth;
+  const heading = title ?? text.loginTitle;
+  const summary = description ?? text.loginDescription;
 
   const controlled = valuesProp !== undefined;
   const [internalValues, setInternalValues] = useState<SignInValues>({
@@ -112,8 +119,8 @@ export function SignInForm({
   );
 
   const errors = useMemo(
-    () => (validate ?? defaultValidate)(values),
-    [values, validate],
+    () => (validate ? validate(values) : defaultValidate(values, text)),
+    [values, validate, text],
   );
 
   const setValue = useCallback(
@@ -171,31 +178,26 @@ export function SignInForm({
       noValidate
       onSubmit={handleSubmit}
       className={cn(
-        "flex w-full max-w-sm flex-col gap-5 rounded-3xl border border-border p-6",
+        "panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7",
         className,
         classNames?.root,
       )}
     >
-      {title || description ? (
-        <div className={cn("flex flex-col gap-1", classNames?.header)}>
-          {title ? (
-            <h2
-              className={cn(
-                "text-xl font-semibold tracking-tight text-foreground",
-                classNames?.title,
-              )}
-            >
-              {title}
-            </h2>
+      {heading || summary ? (
+        <div className={cn("flex flex-col gap-2", classNames?.header)}>
+          {heading ? (
+            <h1 className={cn("lettering text-2xl text-foreground", classNames?.title)}>
+              {heading}
+            </h1>
           ) : null}
-          {description ? (
+          {summary ? (
             <p
               className={cn(
-                "text-sm text-muted-foreground",
+                "text-sm leading-6 text-muted-foreground",
                 classNames?.description,
               )}
             >
-              {description}
+              {summary}
             </p>
           ) : null}
         </div>
@@ -203,11 +205,11 @@ export function SignInForm({
 
       <div className={cn("flex flex-col gap-1", classNames?.fields)}>
         <Input
-          label="Email"
+          label={text.email}
           type="email"
           inputMode="email"
           autoComplete="email"
-          placeholder="you@example.com"
+          placeholder={text.emailPlaceholder}
           leftIcon={<Mail />}
           disabled={isSubmitting}
           value={values.email}
@@ -219,17 +221,18 @@ export function SignInForm({
         />
 
         <Input
-          label="Password"
+          label={text.password}
           type={revealPassword ? "text" : "password"}
           autoComplete="current-password"
-          placeholder="Enter your password"
+          placeholder={text.passwordPlaceholder}
           leftIcon={<Lock />}
           rightIcon={
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => setRevealPassword((prev) => !prev)}
-              aria-label={revealPassword ? "Hide password" : "Show password"}
+              aria-label={revealPassword ? text.hidePassword : text.showPassword}
+              aria-pressed={revealPassword}
               className="text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
             >
               {revealPassword ? <EyeOff /> : <Eye />}
@@ -253,7 +256,7 @@ export function SignInForm({
             animate={{ opacity: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
             transition={{ duration: 0.2 }}
-            className="rounded-2xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            className="border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
           >
             {errorMessage}
           </motion.p>
@@ -264,19 +267,19 @@ export function SignInForm({
         type="submit"
         size="lg"
         state={status}
-        loadingText="Logging in"
-        successText="Logged in"
-        errorText="Try again"
+        loadingText={text.loggingIn}
+        successText={text.loggedIn}
+        errorText={copy.common.tryAgain}
         aria-describedby={errorMessage ? formErrorId : undefined}
         className={cn("w-full", classNames?.submit)}
       >
-        {submitLabel}
+        {submitLabel ?? text.loginSubmit}
       </StatefulButton>
 
       {footer ? (
         <div
           className={cn(
-            "text-center text-sm text-muted-foreground",
+            "border-t border-border pt-4 text-sm text-muted-foreground",
             classNames?.footer,
           )}
         >

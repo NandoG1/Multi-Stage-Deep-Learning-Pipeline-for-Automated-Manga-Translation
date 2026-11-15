@@ -1,5 +1,5 @@
 "use client";
-// beui.dev/components/blocks/signup-form
+// Started from beui.dev/components/blocks/signup-form.
 
 import { Eye, EyeOff, Lock, Mail, User } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -11,10 +11,11 @@ import {
   useMemo,
   useState,
 } from "react";
+import { useCopy } from "@/components/language-provider";
 import { StatefulButton } from "@/components/motion/button";
-import { Checkbox } from "@/components/motion/checkbox";
 import { Input } from "@/components/motion/input";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
+import type { Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
 
 export type SignUpStatus = "idle" | "loading" | "success" | "error";
@@ -54,6 +55,7 @@ export interface SignUpFormProps {
   status?: SignUpStatus;
   /** Form-level failure message, shown above the submit button. */
   errorMessage?: string;
+  /** Heading, description and button label default to the dictionary's. */
   title?: ReactNode;
   description?: ReactNode;
   submitLabel?: string;
@@ -77,8 +79,6 @@ const EMPTY_VALUES: SignUpValues = {
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MIN_PASSWORD_LENGTH = 8;
-
-const STRENGTH_LABELS = ["Too short", "Weak", "Fair", "Good", "Strong"] as const;
 
 const STRENGTH_COLORS = [
   "bg-destructive",
@@ -110,29 +110,29 @@ export function passwordStrength(password: string): number {
   return Math.min(score, 4);
 }
 
-function defaultValidate(values: SignUpValues): SignUpErrors {
+function defaultValidate(values: SignUpValues, text: Copy["auth"]): SignUpErrors {
   const errors: SignUpErrors = {};
 
   if (!values.name.trim()) {
-    errors.name = "Enter your name.";
+    errors.name = text.nameRequired;
   }
 
   if (!values.email.trim()) {
-    errors.email = "Enter your email.";
+    errors.email = text.emailRequired;
   } else if (!EMAIL_PATTERN.test(values.email)) {
-    errors.email = "That doesn't look like an email address.";
+    errors.email = text.emailInvalid;
   }
 
   if (!values.password) {
-    errors.password = "Choose a password.";
+    errors.password = text.passwordChoose;
   } else if (values.password.length < MIN_PASSWORD_LENGTH) {
-    errors.password = `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
+    errors.password = text.passwordTooShort(MIN_PASSWORD_LENGTH);
   }
 
   if (!values.confirmPassword) {
-    errors.confirmPassword = "Confirm your password.";
+    errors.confirmPassword = text.confirmRequired;
   } else if (values.confirmPassword !== values.password) {
-    errors.confirmPassword = "Passwords don't match.";
+    errors.confirmPassword = text.confirmMismatch;
   }
 
   return errors;
@@ -146,9 +146,9 @@ export function SignUpForm({
   validate,
   status: statusProp,
   errorMessage,
-  title = "Create your account",
-  description = "Start building in under a minute.",
-  submitLabel = "Create account",
+  title,
+  description,
+  submitLabel,
   footer,
   strengthMeter = true,
   className,
@@ -156,6 +156,10 @@ export function SignUpForm({
 }: SignUpFormProps) {
   const reduce = useReducedMotion();
   const baseId = useId();
+  const copy = useCopy();
+  const text = copy.auth;
+  const heading = title ?? text.registerTitle;
+  const summary = description ?? text.registerDescription;
 
   const controlled = valuesProp !== undefined;
   const [internalValues, setInternalValues] = useState<SignUpValues>({
@@ -178,8 +182,8 @@ export function SignUpForm({
   );
 
   const errors = useMemo(
-    () => (validate ?? defaultValidate)(values),
-    [values, validate],
+    () => (validate ? validate(values) : defaultValidate(values, text)),
+    [values, validate, text],
   );
 
   const setValue = useCallback(
@@ -237,7 +241,6 @@ export function SignUpForm({
     }
   };
 
-  const termsErrorId = `${baseId}-terms-error`;
   const formErrorId = `${baseId}-form-error`;
 
   return (
@@ -245,31 +248,26 @@ export function SignUpForm({
       noValidate
       onSubmit={handleSubmit}
       className={cn(
-        "flex w-full max-w-sm flex-col gap-5 rounded-3xl border border-border p-6",
+        "panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7",
         className,
         classNames?.root,
       )}
     >
-      {title || description ? (
-        <div className={cn("flex flex-col gap-1", classNames?.header)}>
-          {title ? (
-            <h2
-              className={cn(
-                "text-xl font-semibold tracking-tight text-foreground",
-                classNames?.title,
-              )}
-            >
-              {title}
-            </h2>
+      {heading || summary ? (
+        <div className={cn("flex flex-col gap-2", classNames?.header)}>
+          {heading ? (
+            <h1 className={cn("lettering text-2xl text-foreground", classNames?.title)}>
+              {heading}
+            </h1>
           ) : null}
-          {description ? (
+          {summary ? (
             <p
               className={cn(
-                "text-sm text-muted-foreground",
+                "text-sm leading-6 text-muted-foreground",
                 classNames?.description,
               )}
             >
-              {description}
+              {summary}
             </p>
           ) : null}
         </div>
@@ -277,9 +275,9 @@ export function SignUpForm({
 
       <div className={cn("flex flex-col gap-1", classNames?.fields)}>
         <Input
-          label="Name"
-          autoComplete="name"
-          placeholder="Ada Lovelace"
+          label={text.name}
+          autoComplete="username"
+          placeholder={text.namePlaceholder}
           leftIcon={<User />}
           disabled={isSubmitting}
           value={values.name}
@@ -291,11 +289,11 @@ export function SignUpForm({
         />
 
         <Input
-          label="Email"
+          label={text.email}
           type="email"
           inputMode="email"
           autoComplete="email"
-          placeholder="you@example.com"
+          placeholder={text.emailPlaceholder}
           leftIcon={<Mail />}
           disabled={isSubmitting}
           value={values.email}
@@ -308,17 +306,18 @@ export function SignUpForm({
 
         <div className="flex flex-col gap-2">
           <Input
-            label="Password"
+            label={text.password}
             type={revealPassword ? "text" : "password"}
             autoComplete="new-password"
-            placeholder="At least 8 characters"
+            placeholder={text.newPasswordPlaceholder}
             leftIcon={<Lock />}
             rightIcon={
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => setRevealPassword((prev) => !prev)}
-                aria-label={revealPassword ? "Hide password" : "Show password"}
+                aria-label={revealPassword ? text.hidePassword : text.showPassword}
+                aria-pressed={revealPassword}
                 className="text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
               >
                 {revealPassword ? <EyeOff /> : <Eye />}
@@ -339,13 +338,13 @@ export function SignUpForm({
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
                 transition={{ duration: 0.18, ease: EASE_OUT }}
-                className={cn("flex flex-col gap-1.5 px-1", classNames?.strength)}
+                className={cn("flex flex-col gap-1.5", classNames?.strength)}
               >
-                <div className="flex gap-1.5" aria-hidden>
+                <div className="flex gap-1" aria-hidden>
                   {[0, 1, 2, 3].map((index) => (
                     <span
                       key={index}
-                      className="h-1 flex-1 overflow-hidden rounded-full bg-muted-foreground/20"
+                      className="h-1.5 flex-1 overflow-hidden bg-muted-foreground/20"
                     >
                       {/* scaleX rather than width — transforms only, per the
                           motion conventions, and it keeps the bar off layout. */}
@@ -354,7 +353,7 @@ export function SignUpForm({
                         animate={{ scaleX: index < strength ? 1 : 0 }}
                         transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
                         className={cn(
-                          "block h-full w-full origin-left rounded-full",
+                          "block h-full w-full origin-left",
                           STRENGTH_COLORS[strength],
                         )}
                       />
@@ -365,7 +364,7 @@ export function SignUpForm({
                   aria-live="polite"
                   className="text-xs text-muted-foreground"
                 >
-                  Password strength: {STRENGTH_LABELS[strength]}
+                  {text.strength}: {text.strengthLabels[strength]}
                 </p>
               </motion.div>
             ) : null}
@@ -373,10 +372,10 @@ export function SignUpForm({
         </div>
 
         <Input
-          label="Confirm password"
+          label={text.confirmPassword}
           type={revealPassword ? "text" : "password"}
           autoComplete="new-password"
-          placeholder="Re-enter your password"
+          placeholder={text.confirmPasswordPlaceholder}
           leftIcon={<Lock />}
           disabled={isSubmitting}
           value={values.confirmPassword}
@@ -397,7 +396,7 @@ export function SignUpForm({
             animate={{ opacity: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
             transition={{ duration: 0.2 }}
-            className="rounded-2xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            className="border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
           >
             {errorMessage}
           </motion.p>
@@ -408,19 +407,19 @@ export function SignUpForm({
         type="submit"
         size="lg"
         state={status}
-        loadingText="Creating account"
-        successText="Account created"
-        errorText="Try again"
+        loadingText={text.creatingAccount}
+        successText={text.accountCreated}
+        errorText={copy.common.tryAgain}
         aria-describedby={errorMessage ? formErrorId : undefined}
         className={cn("w-full", classNames?.submit)}
       >
-        {submitLabel}
+        {submitLabel ?? text.registerSubmit}
       </StatefulButton>
 
       {footer ? (
         <div
           className={cn(
-            "text-center text-sm text-muted-foreground",
+            "border-t border-border pt-4 text-sm text-muted-foreground",
             classNames?.footer,
           )}
         >

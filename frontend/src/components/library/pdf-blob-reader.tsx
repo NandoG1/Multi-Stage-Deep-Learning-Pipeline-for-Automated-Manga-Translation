@@ -87,9 +87,9 @@ export function PdfBlobReader({
       if (!cancelled) setPdfDocument(opened);
     })().catch((loadError: unknown) => {
       if (cancelled) return;
-      setError(
-        loadError instanceof Error && loadError.message ? loadError.message : fallbackError,
-      );
+      // pdf.js reports problems in English only; show the reader's wording.
+      console.error(loadError);
+      setError(fallbackError);
     });
     return () => {
       cancelled = true;
@@ -110,7 +110,7 @@ export function PdfBlobReader({
       <div
         role={error ? "alert" : "status"}
         className={cn(
-          "flex items-center justify-center gap-2 rounded-2xl bg-muted/40 p-6 text-center text-sm",
+          "tone flex items-center justify-center gap-2 border border-border p-6 text-center text-sm",
           error ? "text-destructive" : "text-muted-foreground",
           className,
         )}

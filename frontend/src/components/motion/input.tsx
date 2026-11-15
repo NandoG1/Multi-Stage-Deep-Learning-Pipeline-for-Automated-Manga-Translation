@@ -110,7 +110,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         <label
           htmlFor={id}
           className={cn(
-            "px-1 text-sm font-medium text-foreground",
+            "text-sm font-semibold text-foreground",
             classNames?.label,
           )}
         >
@@ -130,10 +130,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
                 : "idle"
         }
         className={cn(
-          "relative h-11 overflow-hidden rounded-full border transition-colors duration-200",
-          "border-border",
-          focused && !hasError && "border-foreground/40 ring-2 ring-ring/40",
-          hasError && "border-destructive ring-2 ring-destructive/25",
+          "relative h-11 overflow-hidden border bg-background transition-colors duration-200",
+          "border-foreground/55 hover:border-foreground",
+          focused && !hasError && "border-foreground ring-2 ring-ring",
+          hasError && "border-destructive ring-2 ring-destructive/30",
           disabled && "opacity-60",
           classNames?.field,
         )}
@@ -228,7 +228,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
               }
               transition={{ duration: 0.2 }}
               className={cn(
-                "px-1 text-xs text-destructive",
+                "text-xs text-destructive",
                 classNames?.errorMessage,
               )}
             >

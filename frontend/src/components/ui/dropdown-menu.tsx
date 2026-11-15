@@ -25,7 +25,7 @@ function DropdownMenuContent({
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          "z-[120] min-w-40 rounded-xl border border-border/70 bg-popover p-1.5 text-popover-foreground shadow-xl outline-none backdrop-blur-xl",
+          "z-[120] min-w-40 border border-border/70 bg-popover p-1.5 text-popover-foreground shadow-xl outline-none backdrop-blur-xl",
           className,
         )}
         {...props}
@@ -60,7 +60,7 @@ function DropdownMenuRadioItem({
   return (
     <DropdownMenuPrimitive.RadioItem
       className={cn(
-        "relative flex cursor-default select-none items-center rounded-lg py-2 pl-9 pr-2.5 text-sm outline-none transition-colors focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "relative flex cursor-default select-none items-center py-2 pl-9 pr-2.5 text-sm outline-none transition-colors focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         className,
       )}
       {...props}
@@ -83,7 +83,7 @@ function DropdownMenuCheckboxItem({
   return (
     <DropdownMenuPrimitive.CheckboxItem
       className={cn(
-        "relative flex cursor-default select-none items-center rounded-lg py-2 pl-9 pr-2.5 text-sm outline-none transition-colors focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
+        "relative flex cursor-default select-none items-center py-2 pl-9 pr-2.5 text-sm outline-none transition-colors focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
         className,
       )}
       {...props}

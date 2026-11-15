@@ -24,14 +24,14 @@ export function NotFoundMagnetic({
     <NotFoundStage className={className}>
       <h1
         aria-label={code}
-        className="flex select-none items-center justify-center font-bold leading-none tracking-tighter text-foreground [font-size:clamp(5rem,18vw,12rem)]"
+        className="lettering flex select-none items-center justify-center leading-none text-foreground [font-size:clamp(5rem,18vw,11rem)]"
       >
         {chars.map((ch, i) => (
           <Magnetic
             // biome-ignore lint/suspicious/noArrayIndexKey: fixed positional glyphs
             key={i}
             strength={0.6}
-            className={cn(i > 0 && "-ml-2")}
+            className={cn(i > 0 && "-ml-1")}
           >
             <span aria-hidden className="inline-block px-1 tabular-nums">
               {ch}
@@ -41,7 +41,7 @@ export function NotFoundMagnetic({
       </h1>
 
       <div className="flex flex-col items-center gap-2">
-        <p className="text-lg font-semibold text-foreground">{title}</p>
+        <p className="text-xl font-bold text-foreground">{title}</p>
         <p className="max-w-sm text-sm text-muted-foreground">{description}</p>
       </div>
 

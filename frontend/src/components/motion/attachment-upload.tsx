@@ -1,5 +1,6 @@
 "use client";
-// beui.dev/components/blocks/file-upload
+// Started from beui.dev/components/blocks/file-upload; reordering, wording and
+// the drop area are KAI's own.
 
 import {
   AlertCircle,
@@ -22,6 +23,8 @@ import {
   AnimatePresence,
   LayoutGroup,
   motion,
+  Reorder,
+  useDragControls,
   useReducedMotion,
 } from "motion/react";
 import {
@@ -31,8 +34,10 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useCopy } from "@/components/language-provider";
 import { Tooltip } from "@/components/motion/tooltip";
 import { PdfPreview } from "@/components/motion/pdf-preview";
 import {
@@ -75,6 +80,7 @@ export interface AttachmentUploadProps {
   value?: AttachmentUploadItem[];
   defaultValue?: AttachmentUploadItem[];
   onValueChange?: (items: AttachmentUploadItem[]) => void;
+  /** Called on every swap while a row is being dragged, and on arrow keys. */
   onReorder?: (items: AttachmentUploadItem[]) => void;
   onFilesAdded?: (items: AttachmentUploadItem[], files: File[]) => void;
   onFilesRejected?: (files: File[], reason: AttachmentRejectReason) => void;
@@ -88,12 +94,17 @@ export interface AttachmentUploadProps {
   maxFileSize?: number;
   maxTotalFileSize?: number;
   disabled?: boolean;
+  /** Drop area heading. Defaults to the manga-pages wording. */
   title?: string;
+  /** Accepted formats and size, shown under the heading. */
   description?: string;
-  limitReachedTitle?: string;
-  limitReachedDescription?: string;
-  attachmentsLabel?: string;
-  reorderLabel?: string;
+  /**
+   * "pages": images are the pages of one manga, so rows are numbered in
+   * reading order and the list is counted in pages. "files": a plain list.
+   */
+  itemNoun?: "pages" | "files";
+  /** Rendered at the right of the list heading, e.g. a sort control. */
+  toolbar?: ReactNode;
   className?: string;
   classNames?: AttachmentUploadClassNames;
 }
@@ -108,6 +119,9 @@ const WAVEFORM_BARS = [
   18, 31, 24, 39, 30, 43, 27, 18, 9, 29, 38, 24, 34, 18, 26, 37, 21, 14,
   7, 11, 22, 35, 18, 26, 41, 29, 17, 33,
 ].map((height, index) => ({ id: `wave-${index}-${height}`, height }));
+
+const ICON_BUTTON =
+  "grid size-9 shrink-0 place-items-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
 
 function useControllableList<T>({
   value,
@@ -154,11 +168,6 @@ function formatDuration(seconds: number | undefined) {
   return `${minutes}:${String(safeSeconds % 60).padStart(2, "0")}`;
 }
 
-function formatMaxSize(bytes: number) {
-  const megabytes = bytes / (1024 * 1024);
-  return `${Number.isInteger(megabytes) ? megabytes : megabytes.toFixed(1)} MB`;
-}
-
 function inferKind(file: File): AttachmentUploadKind {
   const extension = file.name.split(".").pop()?.toLowerCase();
   if (
@@ -167,6 +176,10 @@ function inferKind(file: File): AttachmentUploadKind {
   ) return "image";
   if (file.type.startsWith("audio/")) return "audio";
   return "file";
+}
+
+function isPdf(item: AttachmentUploadItem) {
+  return item.file?.type === "application/pdf" || /\.pdf$/i.test(item.name);
 }
 
 function AttachmentIcon({ kind }: { kind: AttachmentUploadKind }) {
@@ -201,20 +214,22 @@ function RowAction({
   retryable?: boolean;
   reduce?: boolean;
 }) {
+  const copy = useCopy().upload;
+
   if (state === "uploading") {
     return <span aria-hidden="true" className="size-9 shrink-0" />;
   }
 
   if (state === "complete") {
     return (
-      <Tooltip content="Upload complete" side="top" delay={100}>
+      <Tooltip content={copy.added} side="top" delay={100}>
         <motion.span
           role="status"
-          aria-label={`Upload complete for ${label}`}
+          aria-label={copy.addedItem(label)}
           initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.75 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={ITEM_TRANSITION}
-          className="grid size-9 shrink-0 place-items-center rounded-xl text-emerald-600 dark:text-emerald-400"
+          className="grid size-9 shrink-0 place-items-center text-(--color-success)"
         >
           <Check className="size-4" />
         </motion.span>
@@ -224,11 +239,11 @@ function RowAction({
 
   if (state === "removing") {
     return (
-      <Tooltip content="Removing attachment" side="top" delay={100}>
+      <Tooltip content={copy.removing} side="top" delay={100}>
         <span
           role="status"
-          aria-label={`Removing ${label}`}
-          className="grid size-9 shrink-0 place-items-center rounded-xl text-muted-foreground"
+          aria-label={copy.removingItem(label)}
+          className="grid size-9 shrink-0 place-items-center text-muted-foreground"
         >
           <motion.span
             animate={reduce ? undefined : { rotate: 360 }}
@@ -249,11 +264,11 @@ function RowAction({
   if (state === "failed") {
     if (!retryable) {
       return (
-        <Tooltip content="Upload failed" side="top" delay={100}>
+        <Tooltip content={copy.failed} side="top" delay={100}>
           <span
             role="status"
-            aria-label={`Upload failed for ${label}`}
-            className="grid size-9 shrink-0 place-items-center rounded-xl text-destructive"
+            aria-label={copy.failedItem(label)}
+            className="grid size-9 shrink-0 place-items-center text-destructive"
           >
             <AlertCircle className="size-4" />
           </span>
@@ -262,55 +277,66 @@ function RowAction({
     }
 
     return (
-      <Tooltip content="Retry upload" side="top" delay={100}>
-        <motion.button
+      <Tooltip content={copy.retry} side="top" delay={100}>
+        <button
           type="button"
-          aria-label={`Retry ${label}`}
+          aria-label={copy.retryItem(label)}
           onClick={onClick}
-          whileTap={reduce ? undefined : { scale: 0.92 }}
-          transition={SPRING_PRESS}
-          className="grid size-9 shrink-0 place-items-center rounded-xl text-destructive outline-none transition-colors hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            ICON_BUTTON,
+            "text-destructive hover:bg-destructive hover:text-background",
+          )}
         >
           <RotateCcw className="size-4" />
-        </motion.button>
+        </button>
       </Tooltip>
     );
   }
 
   return (
-    <Tooltip content="Remove attachment" side="top" delay={100}>
-      <motion.button
+    <Tooltip content={copy.remove} side="top" delay={100}>
+      <button
         type="button"
-        aria-label={`Remove ${label}`}
+        aria-label={copy.removeItem(label)}
         onClick={onClick}
-        whileTap={reduce ? undefined : { scale: 0.92 }}
-        transition={SPRING_PRESS}
-        className="grid size-9 shrink-0 place-items-center rounded-xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          ICON_BUTTON,
+          "text-muted-foreground hover:bg-foreground hover:text-background",
+        )}
       >
         <X className="size-4" />
-      </motion.button>
+      </button>
     </Tooltip>
   );
 }
+
+// Thumbnails are cut to the proportions of a manga page, not a square.
+const THUMBNAIL = "h-12 w-9 shrink-0";
 
 function ImageThumbnail({
   item,
   layoutId,
   onPreview,
-  reduce,
+  onDragHandle,
+  sortable,
 }: {
   item: AttachmentUploadItem;
   layoutId?: string;
   onPreview: (item: AttachmentUploadItem) => void;
-  reduce: boolean;
+  onDragHandle: (event: PointerEvent<HTMLElement>) => void;
+  sortable: boolean;
 }) {
+  const copy = useCopy().upload;
   const src = imageSource(item);
 
   if (!src) {
     return (
       <span
         aria-hidden="true"
-        className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"
+        className={cn(
+          THUMBNAIL,
+          "tone grid place-items-center border border-border text-muted-foreground",
+        )}
       >
         <FileImage className="size-4" />
       </span>
@@ -321,32 +347,31 @@ function ImageThumbnail({
     <Tooltip
       side="top"
       delay={160}
-      className="rounded-xl p-1 shadow-xl"
+      className="border-2 bg-card p-1 text-foreground"
       content={
         <span className="block w-32">
           {/* biome-ignore lint/performance/noImgElement: Blob and remote previews keep this registry component framework-agnostic. */}
-          <img
-            src={src}
-            alt=""
-            className="h-20 w-full rounded-lg object-cover"
-          />
-          <span className="block px-1 pb-0.5 pt-1 text-center text-[10px] font-medium text-muted-foreground">
-            Click to preview
+          <img src={src} alt="" className="h-44 w-full object-cover" />
+          <span className="block pt-1 text-center text-[11px] font-medium text-muted-foreground">
+            {copy.preview}
           </span>
         </span>
       }
     >
-      <motion.button
+      <button
         type="button"
-        data-sortable-image=""
-        aria-label={`Preview ${item.name}`}
+        aria-label={copy.previewItem(item.name)}
+        onPointerDown={onDragHandle}
         onClick={(event) => {
           event.currentTarget.blur();
           onPreview(item);
         }}
-        whileTap={reduce ? undefined : { scale: 0.94 }}
-        transition={SPRING_PRESS}
-        className="group/image relative size-9 shrink-0 touch-none select-none overflow-hidden rounded-[10px] bg-muted outline-none ring-1 ring-border/70 focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          THUMBNAIL,
+          "relative overflow-hidden border border-foreground/40 bg-muted outline-none transition-colors hover:border-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          // Pressing and dragging the thumbnail also moves the row.
+          sortable && "touch-none",
+        )}
       >
         {/* biome-ignore lint/performance/noImgElement: Motion layout requires the image element and portable blob URLs. */}
         <motion.img
@@ -357,7 +382,7 @@ function ImageThumbnail({
           className="size-full object-cover"
           transition={{ layout: SPRING_LAYOUT }}
         />
-      </motion.button>
+      </button>
     </Tooltip>
   );
 }
@@ -365,26 +390,26 @@ function ImageThumbnail({
 function PdfThumbnail({
   item,
   onPreview,
-  reduce,
 }: {
   item: AttachmentUploadItem;
   onPreview: (item: AttachmentUploadItem) => void;
-  reduce: boolean;
 }) {
+  const copy = useCopy().upload;
   return (
-    <motion.button
+    <button
       type="button"
-      aria-label={`Preview ${item.name}`}
+      aria-label={copy.previewItem(item.name)}
       onClick={(event) => {
         event.currentTarget.blur();
         onPreview(item);
       }}
-      whileTap={reduce ? undefined : { scale: 0.94 }}
-      transition={SPRING_PRESS}
-      className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground outline-none ring-1 ring-border/70 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        THUMBNAIL,
+        "grid place-items-center border border-foreground/40 bg-muted text-muted-foreground outline-none transition-colors hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+      )}
     >
       <FileText className="size-4" />
-    </motion.button>
+    </button>
   );
 }
 
@@ -399,6 +424,7 @@ function ImagePreviewDialog({
   onClose: () => void;
   reduce: boolean;
 }) {
+  const copy = useCopy().upload;
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -430,11 +456,9 @@ function ImagePreviewDialog({
 
   if (typeof document === "undefined") return null;
 
-  const isPdf = item
-    ? item.file?.type === "application/pdf" || /\.pdf$/i.test(item.name)
-    : false;
+  const pdf = item ? isPdf(item) : false;
   const src = item
-    ? imageSource(item) ?? (isPdf ? item.href : undefined)
+    ? imageSource(item) ?? (pdf ? item.href : undefined)
     : undefined;
   const content =
     item && src ? (
@@ -451,9 +475,9 @@ function ImagePreviewDialog({
           >
             <motion.button
               type="button"
-              aria-label="Close image preview"
+              aria-label={copy.closePreview}
               tabIndex={-1}
-              className="pointer-events-auto fixed inset-0 size-full cursor-default bg-black/45 backdrop-blur-xl"
+              className="pointer-events-auto fixed inset-0 size-full cursor-default bg-black/75"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={reduce ? undefined : { opacity: 0 }}
@@ -466,7 +490,7 @@ function ImagePreviewDialog({
               <motion.div
                 role="dialog"
                 aria-modal="true"
-                aria-label={`Preview of ${item.name}`}
+                aria-label={copy.previewOf(item.name)}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={reduce ? undefined : { opacity: 0 }}
@@ -474,11 +498,11 @@ function ImagePreviewDialog({
                 {...gate}
                 className="pointer-events-auto relative"
               >
-                {isPdf ? (
+                {pdf ? (
                   <PdfPreview
                     src={src}
-                    title={`Preview of ${item.name}`}
-                    className="h-[88vh] w-[min(90vw,900px)] bg-background shadow-2xl"
+                    title={copy.previewOf(item.name)}
+                    className="h-[88vh] w-[min(90vw,900px)] bg-background"
                   />
                 ) : (
                   // biome-ignore lint/performance/noImgElement: Motion layout requires the image element and portable blob URLs.
@@ -486,23 +510,20 @@ function ImagePreviewDialog({
                     layoutId={reduce ? undefined : layoutId}
                     src={src}
                     alt={item.name}
-                    className="max-h-[90vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl"
+                    className="max-h-[90vh] max-w-[90vw] border-2 border-foreground bg-background object-contain"
                     transition={{ layout: SPRING_LAYOUT }}
                   />
                 )}
                 <motion.button
                   ref={closeRef}
                   type="button"
-                  aria-label="Close image preview"
+                  aria-label={copy.closePreview}
                   onClick={onClose}
-                  initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={
-                    reduce ? undefined : { opacity: 0, scale: 0.8 }
-                  }
-                  whileTap={reduce ? undefined : { scale: 0.92 }}
-                  transition={SPRING_PRESS}
-                  className="absolute -right-3 -top-3 grid size-9 place-items-center rounded-full bg-background text-foreground shadow-xl outline-none ring-1 ring-border/70 transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={reduce ? undefined : { opacity: 0 }}
+                  transition={ITEM_TRANSITION}
+                  className="absolute -right-3 -top-3 grid size-9 place-items-center border-2 border-foreground bg-background text-foreground outline-none transition-colors hover:bg-foreground hover:text-background focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="size-4" />
                 </motion.button>
@@ -535,9 +556,8 @@ function AttachmentRow({
   reduce,
   className,
   sortable,
-  itemIndex,
-  reorderLabel,
-  onMove,
+  pageNumber,
+  onStep,
 }: {
   item: AttachmentUploadItem;
   playing: boolean;
@@ -554,27 +574,17 @@ function AttachmentRow({
   reduce: boolean;
   className?: string;
   sortable: boolean;
-  itemIndex: number;
-  reorderLabel: string;
-  onMove: (sourceIndex: number, targetIndex: number) => void;
+  /** Position in reading order, shown when the list is a manga's pages. */
+  pageNumber?: number;
+  /** Moves this row one place up (-1) or down (1), for the keyboard. */
+  onStep: (item: AttachmentUploadItem, delta: -1 | 1) => void;
 }) {
-  const [draggingItem, setDraggingItem] = useState(false);
-  const dragPreviewRef = useRef<HTMLElement | null>(null);
-  const dragOriginRef = useRef<{
-    pointerId: number;
-    sourceIndex: number;
-    startX: number;
-    startY: number;
-    offsetX: number;
-    offsetY: number;
-    dragging: boolean;
-    captureElement: HTMLElement;
-  } | null>(null);
-  const suppressClickRef = useRef(false);
-  useEffect(() => () => {
-    dragPreviewRef.current?.remove();
-    dragPreviewRef.current = null;
-  }, []);
+  const copy = useCopy().upload;
+  const dragControls = useDragControls();
+  const [lifted, setLifted] = useState(false);
+  // A drag that ends over its own thumbnail must not open the preview.
+  const justDraggedRef = useRef(false);
+
   const size = formatBytes(item.size);
   const progress =
     item.duration && item.duration > 0
@@ -590,6 +600,8 @@ function AttachmentRow({
           ? "failed"
           : "idle";
   const arrivalDelay = Math.min(Math.max(arrivalIndex, 0), 5) * 0.055;
+  // `layout` is what moves the other rows out of the way while one is
+  // dragged past them; it stays on a spring whatever else is animating.
   const rowTransition =
     !reduce && arrivalIndex >= 0
       ? {
@@ -600,101 +612,21 @@ function AttachmentRow({
             ease: EASE_OUT,
             delay: arrivalDelay,
           },
+          layout: SPRING_LAYOUT,
         }
-      : ITEM_TRANSITION;
+      : { ...ITEM_TRANSITION, layout: reduce ? { duration: 0 } : SPRING_LAYOUT };
   const showUploadProgress = uploading || uploadComplete;
-  const positionDragPreview = (
-    preview: HTMLElement,
-    clientX: number,
-    clientY: number,
-    offsetX: number,
-    offsetY: number,
-  ) => {
-    const bounds = preview.getBoundingClientRect();
-    const left = Math.max(
-      8,
-      Math.min(window.innerWidth - bounds.width - 8, clientX - offsetX),
-    );
-    const top = Math.max(
-      8,
-      Math.min(window.innerHeight - bounds.height - 8, clientY - offsetY + 18),
-    );
-    preview.style.left = `${left}px`;
-    preview.style.top = `${top}px`;
+
+  const startDrag = (event: PointerEvent<HTMLElement>) => {
+    if (!sortable || event.button !== 0) return;
+    dragControls.start(event);
   };
-  const clearRowDrag = (event?: PointerEvent<HTMLLIElement>) => {
-    const drag = dragOriginRef.current;
-    dragOriginRef.current = null;
-    dragPreviewRef.current?.remove();
-    dragPreviewRef.current = null;
-    if (drag?.dragging) {
-      suppressClickRef.current = true;
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
-    }
-    setDraggingItem(false);
-    if (
-      event &&
-      drag?.captureElement.hasPointerCapture(event.pointerId)
-    ) {
-      drag.captureElement.releasePointerCapture(event.pointerId);
-    }
-  };
-  const handleRowPointerMove = (event: PointerEvent<HTMLLIElement>) => {
-    const drag = dragOriginRef.current;
-    if (!sortable || !drag || drag.pointerId !== event.pointerId) return;
-    if (!drag.dragging) {
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
-      const bounds = event.currentTarget.getBoundingClientRect();
-      const preview = event.currentTarget.cloneNode(true) as HTMLElement;
-      preview.removeAttribute("draggable");
-      preview.setAttribute("aria-hidden", "true");
-      preview.style.position = "fixed";
-      preview.style.zIndex = "9999";
-      preview.style.width = `${bounds.width}px`;
-      preview.style.margin = "0";
-      preview.style.pointerEvents = "none";
-      preview.style.opacity = "0.98";
-      preview.style.transform = "scale(1.02)";
-      preview.style.boxShadow = "0 16px 40px rgb(0 0 0 / 0.24)";
-      preview.style.border = "1px solid hsl(var(--primary))";
-      document.body.appendChild(preview);
-      dragPreviewRef.current = preview;
-      drag.dragging = true;
-      setDraggingItem(true);
-    }
-    event.preventDefault();
-    if (dragPreviewRef.current) {
-      positionDragPreview(
-        dragPreviewRef.current,
-        event.clientX,
-        event.clientY,
-        drag.offsetX,
-        drag.offsetY,
-      );
-    }
-  };
-  const handleRowPointerUp = (event: PointerEvent<HTMLLIElement>) => {
-    const drag = dragOriginRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.dragging) {
-      event.preventDefault();
-      const target = document
-        .elementFromPoint(event.clientX, event.clientY)
-        ?.closest<HTMLElement>("[data-attachment-index]");
-      const targetIndex = Number(target?.dataset.attachmentIndex);
-      if (Number.isInteger(targetIndex)) {
-        onMove(drag.sourceIndex, targetIndex);
-      }
-    }
-    clearRowDrag(event);
-  };
+
   const uploadProgress = (
     <motion.span
       role="progressbar"
-      aria-label={`Uploading ${item.name}`}
-      className="pointer-events-none absolute inset-0 -z-10 origin-left bg-emerald-400/25 dark:bg-emerald-500/20"
+      aria-label={copy.adding(item.name)}
+      className="pointer-events-none absolute inset-0 -z-10 origin-left bg-primary/15"
       initial={{ opacity: 1, scaleX: 0 }}
       animate={{ opacity: 1, scaleX: 1 }}
       exit={reduce ? undefined : { opacity: 0 }}
@@ -706,105 +638,88 @@ function AttachmentRow({
   );
 
   return (
-    <motion.li
-      layout={!reduce}
+    <Reorder.Item
+      as="li"
+      value={item}
+      drag={sortable ? "y" : false}
+      dragListener={false}
+      dragControls={dragControls}
+      dragElastic={0.12}
+      onDragStart={() => {
+        justDraggedRef.current = true;
+        setLifted(true);
+      }}
+      onDragEnd={() => {
+        setLifted(false);
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+      }}
+      onClickCapture={(event) => {
+        if (!justDraggedRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       initial={
         reduce
           ? { opacity: 0 }
           : arrivalIndex >= 0
-            ? { opacity: 0, y: -16, scale: 0.985 }
+            ? { opacity: 0, y: -16 }
             : { opacity: 0, y: 6 }
       }
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={reduce ? undefined : { opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={reduce ? undefined : { opacity: 0 }}
       transition={rowTransition}
-      data-attachment-index={itemIndex}
-      onPointerDownCapture={(event: PointerEvent<HTMLLIElement>) => {
-        const target = event.target;
-        const sortableTarget =
-          target instanceof Element
-            ? target.closest<HTMLElement>(
-                "[data-sortable-image], [data-sort-handle]",
-              )
-            : null;
-        if (
-          sortable &&
-          event.button === 0 &&
-          sortableTarget
-        ) {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          dragOriginRef.current = {
-            pointerId: event.pointerId,
-            sourceIndex: itemIndex,
-            startX: event.clientX,
-            startY: event.clientY,
-            offsetX: event.clientX - bounds.left,
-            offsetY: event.clientY - bounds.top,
-            dragging: false,
-            captureElement: sortableTarget,
-          };
-          sortableTarget.setPointerCapture(event.pointerId);
-        }
-      }}
-      onPointerMoveCapture={handleRowPointerMove}
-      onPointerUpCapture={handleRowPointerUp}
-      onPointerCancelCapture={clearRowDrag}
-      onLostPointerCapture={clearRowDrag}
-      onClickCapture={(event) => {
-        if (!suppressClickRef.current) return;
-        suppressClickRef.current = false;
-        event.preventDefault();
-        event.stopPropagation();
-      }}
       className={cn(
-        "flex min-h-14 items-center gap-1 rounded-2xl bg-muted/70 p-1 transition-colors",
-        draggingItem && "opacity-35",
+        "relative isolate flex min-h-16 items-center gap-2 border-b border-border bg-card py-1.5 pl-1 pr-0.5 transition-shadow duration-150",
+        failed && "bg-destructive/10",
+        // Lifted off the page: an ink frame and a hard shadow, no blur.
+        lifted &&
+          "z-10 border-transparent outline-2 outline-foreground shadow-[5px_5px_0_0_var(--foreground)]",
         className,
       )}
     >
-      {sortable && item.kind === "image" && (
+      {sortable ? (
         <button
           type="button"
-          data-sort-handle=""
-          aria-label={`${reorderLabel}: ${item.name}`}
-          title={reorderLabel}
+          aria-label={copy.reorderItem(item.name)}
+          title={copy.reorder}
+          onPointerDown={startDrag}
           onKeyDown={(event) => {
-            const targetIndex =
-              event.key === "ArrowUp"
-                ? arrivalIndex - 1
-                : event.key === "ArrowDown"
-                  ? arrivalIndex + 1
-                  : -1;
-            if (targetIndex < 0) return;
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();
-            onMove(itemIndex, targetIndex);
+            onStep(item, event.key === "ArrowUp" ? -1 : 1);
           }}
-          className="grid size-8 shrink-0 cursor-grab touch-none place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-background hover:text-foreground active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            ICON_BUTTON,
+            "w-7 cursor-grab touch-none text-muted-foreground hover:text-foreground active:cursor-grabbing",
+            lifted && "cursor-grabbing text-foreground",
+          )}
         >
           <GripVertical className="size-4" />
         </button>
-      )}
-      <div className="relative isolate flex min-w-0 flex-1 items-center gap-3 self-stretch overflow-hidden rounded-xl bg-background px-2 py-1">
-        {failed ? (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 -z-10 bg-destructive/10"
-          />
-        ) : null}
+      ) : null}
 
+      {pageNumber !== undefined ? (
+        <span
+          aria-label={copy.page(pageNumber)}
+          className="lettering w-7 shrink-0 text-center text-sm tabular-nums text-foreground"
+        >
+          {pageNumber}
+        </span>
+      ) : null}
+
+      <div className="relative isolate flex min-w-0 flex-1 items-center gap-3 self-stretch overflow-hidden px-1">
         {item.kind === "image" ? (
           <ImageThumbnail
             item={item}
             layoutId={imageLayoutId}
             onPreview={onImagePreview}
-            reduce={reduce}
+            onDragHandle={startDrag}
+            sortable={sortable}
           />
-        ) : item.file?.type === "application/pdf" || /\.pdf$/i.test(item.name) ? (
-          <PdfThumbnail
-            item={item}
-            onPreview={onImagePreview}
-            reduce={reduce}
-          />
+        ) : isPdf(item) ? (
+          <PdfThumbnail item={item} onPreview={onImagePreview} />
         ) : (
           <span
             aria-hidden="true"
@@ -827,7 +742,7 @@ function AttachmentRow({
                 <motion.span
                   key={bar.id}
                   className={cn(
-                    "w-[3px] shrink-0 rounded-full",
+                    "w-[3px] shrink-0",
                     index / WAVEFORM_BARS.length <= progress
                       ? "bg-foreground"
                       : "bg-muted-foreground/35",
@@ -852,11 +767,11 @@ function AttachmentRow({
             </span>
             <motion.button
               type="button"
-              aria-label={`${playing ? "Pause" : "Play"} ${item.name}`}
+              aria-label={playing ? copy.pause(item.name) : copy.play(item.name)}
               onClick={() => onAudioToggle?.(item)}
               whileTap={{ scale: 0.94 }}
               transition={SPRING_PRESS}
-              className="grid size-9 shrink-0 place-items-center rounded-full bg-foreground text-background outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              className="grid size-9 shrink-0 place-items-center bg-foreground text-background outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
@@ -882,21 +797,24 @@ function AttachmentRow({
                 {item.name}
               </span>
               {failed ? (
-                <span className="block truncate text-[11px] text-destructive">
-                  {item.error ?? "Upload failed"}
+                <span className="block truncate text-xs text-destructive">
+                  {item.error ?? copy.failed}
                 </span>
               ) : null}
             </span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {item.kind === "link" ? "Web" : size}
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {item.kind === "link" ? copy.web : size}
             </span>
             {item.kind === "link" && item.href ? (
               <a
                 href={item.href}
                 target="_blank"
                 rel="noreferrer noopener"
-                aria-label={`Open ${item.name}`}
-                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={copy.openLink(item.name)}
+                className={cn(
+                  ICON_BUTTON,
+                  "text-muted-foreground hover:bg-foreground hover:text-background",
+                )}
               >
                 <ExternalLink className="size-4" />
               </a>
@@ -928,7 +846,7 @@ function AttachmentRow({
         retryable={onRetry !== undefined}
         reduce={reduce}
       />
-    </motion.li>
+    </Reorder.Item>
   );
 }
 
@@ -949,15 +867,14 @@ export function AttachmentUpload({
   maxFileSize = DEFAULT_MAX_FILE_SIZE,
   maxTotalFileSize,
   disabled = false,
-  title = "Drag and drop or browse files",
+  title,
   description,
-  limitReachedTitle = "Attachment limit reached",
-  limitReachedDescription,
-  attachmentsLabel = "Attachments",
-  reorderLabel = "Drag to reorder",
+  itemNoun = "files",
+  toolbar,
   className,
   classNames,
 }: AttachmentUploadProps) {
+  const copy = useCopy().upload;
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
@@ -983,25 +900,12 @@ export function AttachmentUpload({
     defaultValue,
     onValueChange,
   });
-  const sortableImages =
-    items.length > 1 && items.every((item) => item.kind === "image");
-  const moveItem = useCallback(
-    (sourceIndex: number, targetIndex: number) => {
-      if (
-        !sortableImages ||
-        !Number.isInteger(sourceIndex) ||
-        !Number.isInteger(targetIndex) ||
-        sourceIndex < 0 ||
-        sourceIndex >= items.length ||
-        targetIndex < 0 ||
-        targetIndex >= items.length ||
-        sourceIndex === targetIndex
-      ) {
-        return;
-      }
-      const next = [...items];
-      const [moved] = next.splice(sourceIndex, 1);
-      next.splice(targetIndex, 0, moved);
+  const allImages = items.every((item) => item.kind === "image");
+  const sortableImages = items.length > 1 && allImages;
+  const numbered = itemNoun === "pages" && allImages;
+
+  const commitOrder = useCallback(
+    (next: AttachmentUploadItem[]) => {
       if (onReorder && value !== undefined) {
         onReorder(next);
       } else {
@@ -1009,8 +913,29 @@ export function AttachmentUpload({
         onReorder?.(next);
       }
     },
-    [items, onReorder, setItems, sortableImages, value],
+    [onReorder, setItems, value],
   );
+
+  const stepItem = useCallback(
+    (item: AttachmentUploadItem, delta: -1 | 1) => {
+      const sourceIndex = items.findIndex((entry) => entry.id === item.id);
+      const targetIndex = sourceIndex + delta;
+      if (
+        !sortableImages ||
+        sourceIndex < 0 ||
+        targetIndex < 0 ||
+        targetIndex >= items.length
+      ) {
+        return;
+      }
+      const next = [...items];
+      const [moved] = next.splice(sourceIndex, 1);
+      next.splice(targetIndex, 0, moved);
+      commitOrder(next);
+    },
+    [commitOrder, items, sortableImages],
+  );
+
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
@@ -1215,6 +1140,9 @@ export function AttachmentUpload({
   const previewLayoutId = previewItem
     ? `attachment-image-${previewItem.id}`
     : undefined;
+  const listLabel = numbered
+    ? copy.pages(items.length)
+    : copy.files(items.length);
 
   return (
     <LayoutGroup id={inputId}>
@@ -1223,7 +1151,7 @@ export function AttachmentUpload({
         ref={inputRef}
         id={inputId}
         type="file"
-        aria-label="Upload attachments"
+        aria-label={copy.input}
         accept={accept}
         multiple={multiple}
         disabled={disabled || maxReached}
@@ -1235,17 +1163,10 @@ export function AttachmentUpload({
         }}
       />
 
-      <motion.button
+      <button
         type="button"
         disabled={disabled || maxReached}
         data-dragging={dragging}
-        animate={
-          reduce
-            ? undefined
-            : { scale: dragging ? 1.006 : 1 }
-        }
-        whileTap={reduce ? undefined : { scale: 0.995 }}
-        transition={SPRING_PRESS}
         onClick={() => inputRef.current?.click()}
         onDragEnter={(event) => {
           if (disabled || maxReached) return;
@@ -1272,89 +1193,91 @@ export function AttachmentUpload({
           addFiles(Array.from(event.dataTransfer.files));
         }}
         className={cn(
-          "group relative isolate flex min-h-52 w-full flex-col items-center justify-center overflow-hidden rounded-[2rem] bg-muted/65 p-2 text-center outline-none",
-          "transition-colors duration-200 hover:bg-muted/85",
+          // Manuscript paper: a frame with ruler ticks. The ticks darken on
+          // hover and turn to the accent while a file is held over it.
+          "manuscript group relative isolate flex min-h-52 w-full flex-col items-center justify-center border border-foreground/45 bg-background px-6 py-8 text-center outline-none",
+          "transition-colors duration-200 hover:border-foreground hover:[--tick:var(--foreground)]",
           "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-          "data-[dragging=true]:bg-muted",
+          "data-[dragging=true]:border-primary data-[dragging=true]:[--tick:var(--primary)]",
           "disabled:pointer-events-none disabled:opacity-55",
           classNames?.dropzone,
         )}
       >
         <span
           aria-hidden="true"
-          className="absolute inset-2 -z-10 rounded-[1.5rem] border border-dashed border-muted-foreground/25 bg-background transition-[border-color,background-color] duration-200 group-hover:border-muted-foreground/45 group-data-[dragging=true]:border-foreground/65 group-data-[dragging=true]:bg-muted/20"
+          className="tone absolute inset-0 -z-10 opacity-0 transition-opacity duration-200 group-data-[dragging=true]:opacity-100"
         />
-        <motion.span
+        <Upload
           aria-hidden="true"
-          animate={
-            reduce
-              ? undefined
-              : {
-                  y: dragging ? -4 : 0,
-                  scale: dragging ? 1.08 : 1,
-                }
-          }
-          transition={ITEM_TRANSITION}
-          className="mb-3 grid size-11 place-items-center rounded-2xl bg-muted text-foreground transition-colors duration-200 group-hover:bg-muted/80 group-data-[dragging=true]:bg-foreground group-data-[dragging=true]:text-background"
-        >
-          <Upload className="size-[18px]" />
-        </motion.span>
-        <span className="max-w-full break-words px-4 text-sm font-semibold tracking-[-0.01em] text-foreground">
-          {maxReached ? limitReachedTitle : title}
+          className="mb-3 size-6 text-foreground transition-transform duration-200 group-data-[dragging=true]:-translate-y-1 group-data-[dragging=true]:text-primary motion-reduce:transition-none"
+        />
+        <span className="max-w-full break-words text-base font-semibold text-foreground">
+          {maxReached ? copy.limitReached : title ?? copy.title}
         </span>
-        <span className="mt-1 max-w-full break-words px-4 text-xs leading-5 text-muted-foreground">
+        {maxReached ? null : (
+          <span className="mt-0.5 max-w-full break-words text-sm text-muted-foreground">
+            {copy.browse}
+          </span>
+        )}
+        <span className="mt-3 max-w-[34ch] break-words text-xs leading-5 text-muted-foreground">
           {maxReached
-            ? limitReachedDescription ?? `${items.length} of ${maxFiles} attachments added`
-            : description ?? `Maximum ${formatMaxSize(maxFileSize)} file size`}
+            ? copy.limitReachedDescription(items.length, maxFiles)
+            : description ?? copy.formats}
         </span>
-      </motion.button>
+      </button>
 
       {items.length > 0 ? (
-        <section className="mt-8" aria-labelledby={`${inputId}-attachments`}>
-          <h3
-            id={`${inputId}-attachments`}
-            className="text-sm font-semibold text-foreground"
-          >
-            {attachmentsLabel}
-          </h3>
+        <section className="mt-5" aria-labelledby={`${inputId}-attachments`}>
+          <div className="flex min-h-10 items-end justify-between gap-3 border-b-2 border-foreground pb-2">
+            <h3
+              id={`${inputId}-attachments`}
+              className="text-sm font-semibold text-foreground"
+            >
+              {listLabel}
+            </h3>
+            {toolbar}
+          </div>
 
-          {items.length > 0 ? (
-            <ul className={cn("mt-3 space-y-2", classNames?.list)}>
-              <AnimatePresence initial={uploadOrder.length > 0}>
-                {items.map((item, itemIndex) => (
-                  <AttachmentRow
-                    key={item.id}
-                    item={item}
-                    playing={playingId === item.id}
-                    uploading={
-                      uploadingIds.has(item.id) ||
-                      item.status === "uploading"
-                    }
-                    uploadComplete={
-                      uploadCompleteIds.has(item.id) ||
-                      item.status === "complete"
-                    }
-                    failed={item.status === "failed"}
-                    removing={removingIds.has(item.id)}
-                    arrivalIndex={uploadOrder.indexOf(item.id)}
-                    imageLayoutId={
-                      reduce ? undefined : `attachment-image-${item.id}`
-                    }
-                    onAudioToggle={onAudioToggle}
-                    onImagePreview={setPreviewItem}
-                    onRemove={requestRemove}
-                    onRetry={onRetry}
-                    reduce={reduce}
-                    className={classNames?.row}
-                    sortable={sortableImages}
-                    itemIndex={itemIndex}
-                    reorderLabel={reorderLabel}
-                    onMove={moveItem}
-                  />
-                ))}
-              </AnimatePresence>
-            </ul>
-          ) : null}
+          <Reorder.Group
+            as="ul"
+            axis="y"
+            values={items}
+            onReorder={commitOrder}
+            className={cn("relative", classNames?.list)}
+          >
+            <AnimatePresence initial={uploadOrder.length > 0}>
+              {items.map((item, itemIndex) => (
+                <AttachmentRow
+                  key={item.id}
+                  item={item}
+                  playing={playingId === item.id}
+                  uploading={
+                    uploadingIds.has(item.id) ||
+                    item.status === "uploading"
+                  }
+                  uploadComplete={
+                    uploadCompleteIds.has(item.id) ||
+                    item.status === "complete"
+                  }
+                  failed={item.status === "failed"}
+                  removing={removingIds.has(item.id)}
+                  arrivalIndex={uploadOrder.indexOf(item.id)}
+                  imageLayoutId={
+                    reduce ? undefined : `attachment-image-${item.id}`
+                  }
+                  onAudioToggle={onAudioToggle}
+                  onImagePreview={setPreviewItem}
+                  onRemove={requestRemove}
+                  onRetry={onRetry}
+                  reduce={reduce}
+                  className={classNames?.row}
+                  sortable={sortableImages}
+                  pageNumber={numbered ? itemIndex + 1 : undefined}
+                  onStep={stepItem}
+                />
+              ))}
+            </AnimatePresence>
+          </Reorder.Group>
         </section>
       ) : null}
 

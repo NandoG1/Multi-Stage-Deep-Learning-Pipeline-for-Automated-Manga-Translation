@@ -2,7 +2,6 @@
 
 import { motion, useReducedMotion } from "motion/react";
 import { SPRING_PRESS } from "@/lib/ease";
-import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
 import { cn } from "@/lib/utils";
 
 export interface NotFoundProps {
@@ -40,9 +39,7 @@ export function NotFoundActions({
   className,
 }: ActionsProps) {
   const reduce = useReducedMotion();
-  const canHover = useHoverCapable();
-  const whileTap = reduce ? undefined : { scale: 0.96 };
-  const whileHover = reduce || !canHover ? undefined : { scale: 1.02 };
+  const whileTap = reduce ? undefined : { scale: 0.98 };
 
   return (
     <div
@@ -54,9 +51,8 @@ export function NotFoundActions({
       <motion.a
         href={homeHref}
         whileTap={whileTap}
-        whileHover={whileHover}
         transition={SPRING_PRESS}
-        className="inline-flex h-11 select-none items-center justify-center rounded-full bg-primary px-6 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+        className="inline-flex h-11 select-none items-center justify-center bg-primary px-6 text-sm font-semibold text-primary-foreground outline-none transition-colors hover:bg-foreground hover:text-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         {homeLabel}
       </motion.a>

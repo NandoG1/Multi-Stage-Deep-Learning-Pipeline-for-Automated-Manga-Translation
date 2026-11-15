@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { BookOpen, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   MangaLibrary,
   type SortField,
@@ -13,19 +13,20 @@ import {
   useAnimatedToastStack,
 } from "@/components/motion/animated-toast-stack";
 import { Button } from "@/components/ui/button";
-import { useLanguage } from "@/components/language-provider";
+import { useCopy, useLanguage } from "@/components/language-provider";
 import { authChangeEvent, getAuthSession, type AuthSession } from "@/lib/auth";
-import { translateCopy } from "@/lib/translate-copy";
 
 export default function LibraryPage() {
   const { language } = useLanguage();
+  const copy = useCopy();
+  const text = copy.library;
+  const mangaAdded = copy.translate.mangaAdded;
   const [session, setSession] = useState<AuthSession | null>(null);
   const [sort, setSort] = useState<{ by: SortField; order: SortOrder }>({
     by: "title",
     order: "asc",
   });
   const { toasts, showToast, dismissToast } = useAnimatedToastStack();
-  const isIndonesian = language === "ID";
 
   useEffect(() => {
     const syncSession = () => {
@@ -52,58 +53,47 @@ export default function LibraryPage() {
   useEffect(() => {
     const url = new URL(window.location.href);
     if (url.searchParams.get("notice") !== "manga-added") return;
-    showToast({ title: translateCopy[language].mangaAdded, status: "success" });
+    showToast({ title: mangaAdded, status: "success" });
     url.searchParams.delete("notice");
     window.history.replaceState(
       window.history.state,
       "",
       `${url.pathname}${url.search}${url.hash}`,
     );
-  }, [language, showToast]);
+  }, [mangaAdded, showToast]);
 
   return (
-    <main className="mx-auto w-full max-w-[1240px] flex-1 px-5 pb-20 pt-14 sm:px-8 sm:pt-20">
-      <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+    <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 pb-20 pt-8 sm:px-8 sm:pt-14">
+      <div className="flex flex-col justify-between gap-5 border-b-2 border-foreground pb-6 sm:flex-row sm:items-end">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-            KAI · {isIndonesian ? "RUANG BACA" : "YOUR READING SPACE"}
-          </p>
-          <h1 className="mt-3 text-5xl font-semibold tracking-[-0.07em]">
-            {isIndonesian ? "Perpustakaan" : "Your library"}
-          </h1>
-          <p className="mt-3 text-sm text-muted-foreground">
-            {isIndonesian
-              ? "Semua manga yang kamu simpan, di satu tempat."
-              : "Every manga you save, all in one place."}
-          </p>
+          <h1 className="lettering text-[clamp(2rem,6vw,3rem)]">{text.heading}</h1>
+          <p className="mt-3 text-base text-muted-foreground">{text.subheading}</p>
         </div>
         {session && (
-          <Button asChild className="h-10 w-fit rounded-full px-4">
+          <Button asChild size="lg" className="w-fit">
             <Link href="/">
-              <Plus /> {isIndonesian ? "Terjemahkan & tambah manga" : "Translate & add manga"}
+              <Plus /> {text.translateAdd}
             </Link>
           </Button>
         )}
       </div>
 
       {!session ? (
-        <section className="mt-10 flex min-h-64 flex-col items-center justify-center rounded-[28px] border border-dashed border-border bg-card px-6 text-center">
-          <span className="grid size-12 place-items-center rounded-2xl bg-muted">
-            <BookOpen className="size-5 text-muted-foreground" />
-          </span>
-          <h2 className="mt-4 text-lg font-semibold">
-            {isIndonesian
-              ? "Masuk untuk melihat perpustakaanmu"
-              : "Sign in to see your library"}
-          </h2>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            {isIndonesian
-              ? "Masuk atau buat akun untuk menyimpan manga milikmu."
-              : "Sign in or create an account to keep your manga together."}
-          </p>
-          <Button asChild className="mt-5 rounded-full">
-            <Link href="/login">{isIndonesian ? "Masuk" : "Sign in"}</Link>
-          </Button>
+        <section className="tone mt-8 flex min-h-72 flex-col items-center justify-center border-2 border-foreground px-6 py-10 text-center">
+          <div className="max-w-md border-2 border-foreground bg-card px-6 py-7">
+            <h2 className="text-lg font-bold">{text.signedOutTitle}</h2>
+            <p className="mt-2 text-sm leading-6 text-muted-foreground">
+              {text.signedOutDescription}
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <Button asChild size="lg">
+                <Link href="/login">{copy.nav.logIn}</Link>
+              </Button>
+              <Button asChild size="lg" variant="outline">
+                <Link href="/register">{copy.nav.signUp}</Link>
+              </Button>
+            </div>
+          </div>
         </section>
       ) : (
         <MangaLibrary
@@ -118,7 +108,7 @@ export default function LibraryPage() {
         onDismiss={dismissToast}
         position="top-center"
         placement="fixed"
-        classNames={{ root: "!top-[68px] lg:!top-[90px]" }}
+        classNames={{ root: "!top-[76px]" }}
         portal
       />
     </main>

@@ -7,8 +7,13 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  /* Archivo carries the interface; Dela Gothic One is the lettering face,
+     used for page titles, the wordmark and the language strip only. */
+  --font-sans: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
+  --font-display:
+    var(--font-dela), "Yu Gothic", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
+    "Noto Sans CJK JP", Meiryo, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   --font-heading: var(--font-sans);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -26,7 +31,9 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
+  --color-border-strong: var(--foreground);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -39,13 +46,16 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  /* Nothing in KAI is rounded: panels are cut square, like the frames on a
+     manga page. Every radius step resolves to zero. */
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+  --radius-4xl: 0px;
 }
 
 :root {
@@ -64,6 +74,7 @@
   --accent: oklch(0.96 0.008 75);
   --accent-foreground: oklch(0.23 0.012 48);
   --destructive: oklch(0.577 0.245 27.325);
+  --success: oklch(0.55 0.14 152);
   --border: oklch(0.9 0.012 72);
   --input: oklch(0.9 0.012 72);
   --ring: oklch(0.61 0.2 39);
@@ -72,7 +83,7 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
+  --radius: 0rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);
@@ -99,6 +110,7 @@
   --accent: oklch(0.27 0.01 48);
   --accent-foreground: oklch(0.94 0.006 78);
   --destructive: oklch(0.704 0.191 22.216);
+  --success: oklch(0.76 0.15 152);
   --border: oklch(1 0.01 70 / 11%);
   --input: oklch(1 0.01 70 / 15%);
   --ring: oklch(0.74 0.17 48);
@@ -129,34 +141,126 @@
     height: 0;
   }
 
-  .theme-toggle-glow {
-    position: absolute;
-    inset: 2px;
-    border-radius: 9999px;
-    background: radial-gradient(circle, oklch(0.72 0.17 45 / 65%), transparent 70%);
-    filter: blur(7px);
-    opacity: 0;
-    transform: scale(0.45);
-    transition: opacity 250ms ease, transform 450ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  .theme-toggle:hover .theme-toggle-glow,
-  .theme-toggle:focus-visible .theme-toggle-glow {
-    opacity: 1;
-    transform: scale(1.6);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .theme-toggle-glow {
-      transition: none;
-    }
-  }
-  body {
-    @apply bg-background text-foreground;
-    overflow-x: clip;
-  }
   html {
     @apply font-sans;
     overflow-x: clip;
   }
+
+  body {
+    @apply bg-background text-foreground;
+    overflow-x: clip;
+    /* The interface is not selectable: nothing highlights when you drag
+       across it or double-click a label. Form fields opt back in below, or
+       you could not select what you typed. */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  img {
+    -webkit-user-drag: none;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--primary) 30%, transparent);
+  }
+
+  /* Everything you can press shows the pointer. Tailwind 4 resets buttons to
+     the default arrow, so this is set once here instead of on each component.
+     `:where` keeps it at zero specificity: cursor-grab, cursor-zoom-in and the
+     like still win wherever a component sets them. */
+  :where(
+      button,
+      [role="button"],
+      [role="tab"],
+      [role="option"],
+      [role="menuitem"],
+      [role="switch"],
+      [role="checkbox"],
+      [role="radio"],
+      a[href],
+      summary,
+      select,
+      label[for],
+      input[type="checkbox"],
+      input[type="radio"],
+      input[type="file"],
+      input[type="submit"],
+      input[type="button"]
+    ):not(:disabled, [aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  :where(button, [role="button"]):is(:disabled, [aria-disabled="true"]) {
+    cursor: not-allowed;
+  }
+}
+
+/* Lettering face. Dela Gothic One ships one weight, so never let the browser
+   fake a bold from it. */
+@utility lettering {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+}
+
+/* A panel is a frame drawn in ink, the way a manga page is divided. */
+@utility panel {
+  border: 2px solid var(--foreground);
+  background-color: var(--card);
+}
+
+/* Screentone: the dot pattern mangaka use for grey. It stands in wherever
+   there is no artwork yet: empty states, missing covers, loading rows. */
+@utility tone {
+  background-image: radial-gradient(
+    circle at center,
+    color-mix(in oklch, var(--foreground) 26%, transparent) 0 0.9px,
+    transparent 1.1px
+  );
+  background-size: 5px 5px;
+}
+
+/* The drop area is drawn like manga manuscript paper: a frame with ruler
+   ticks along every edge, a longer tick at every fifth mark. */
+@utility manuscript {
+  /* Set --tick on the element to recolour the ticks (hover, drag-over). */
+  --_tick: var(--tick, color-mix(in oklch, var(--foreground) 34%, transparent));
+  background-image:
+    repeating-linear-gradient(to right, var(--_tick) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(to right, var(--_tick) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(to right, var(--_tick) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(to right, var(--_tick) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(to bottom, var(--_tick) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(to bottom, var(--_tick) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(to bottom, var(--_tick) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(to bottom, var(--_tick) 0 1px, transparent 1px 40px);
+  background-size:
+    100% 5px,
+    100% 10px,
+    100% 5px,
+    100% 10px,
+    5px 100%,
+    10px 100%,
+    5px 100%,
+    10px 100%;
+  background-position:
+    left top,
+    left top,
+    left bottom,
+    left bottom,
+    left top,
+    left top,
+    right top,
+    right top;
+  background-repeat: no-repeat;
 }

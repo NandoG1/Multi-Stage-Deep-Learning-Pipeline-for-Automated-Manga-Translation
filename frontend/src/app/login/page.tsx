@@ -8,21 +8,26 @@ import {
   useAnimatedToastStack,
 } from "@/components/motion/animated-toast-stack";
 import { SignInForm } from "@/components/motion/signin-form";
-import { useLanguage } from "@/components/language-provider";
+import { useCopy, useLanguage } from "@/components/language-provider";
 import { apiRequest } from "@/lib/api";
 import { saveAuthSession, type AuthSession } from "@/lib/auth";
-import { translateCopy } from "@/lib/translate-copy";
+import { localizeError } from "@/lib/translate-copy";
 
 export default function LoginPage() {
   const router = useRouter();
   const { language } = useLanguage();
-  const [error, setError] = useState<string>();
+  const copy = useCopy();
+  const text = copy.auth;
+  const loginRequired = copy.translate.loginRequired;
+  // Kept as the thrown error, not its text, so the message follows the
+  // language switch instead of freezing in the language it failed in.
+  const [failure, setFailure] = useState<unknown>(null);
   const [formKey, setFormKey] = useState(0);
   const { toasts, showToast, dismissToast } = useAnimatedToastStack();
 
   useEffect(() => {
     return () => {
-      setError(undefined);
+      setFailure(null);
       setFormKey((k) => k + 1);
     };
   }, [])
@@ -30,28 +35,24 @@ export default function LoginPage() {
   useEffect(() => {
     const url = new URL(window.location.href);
     if (url.searchParams.get("notice") !== "login-required") return;
-    showToast({
-      title: translateCopy[language].loginRequired,
-      status: "info",
-    });
+    showToast({ title: loginRequired, status: "info" });
     url.searchParams.delete("notice");
     window.history.replaceState(
       window.history.state,
       "",
       `${url.pathname}${url.search}${url.hash}`,
     );
-  }, [language, showToast]);
+  }, [loginRequired, showToast]);
 
   return (
-    <div className="flex flex-1 items-center justify-center py-12 px-4">
+    <main className="flex flex-1 items-center justify-center px-4 py-12">
       <SignInForm
         key={formKey}
-        title="Welcome back to KAI"
-        description="Enter your credentials to access your manga library."
-        submitLabel="Log in"
-        errorMessage={error}
+        errorMessage={
+          failure ? localizeError(failure, language, text.loginFailed) : undefined
+        }
         onSubmit={async (values) => {
-          setError(undefined);
+          setFailure(null);
           try {
             const response = await apiRequest<AuthSession>("/kai/authentication/login", {
               method: "POST",
@@ -71,19 +72,18 @@ export default function LoginPage() {
                 : "/";
             router.push(destination);
           } catch (err) {
-            const message = err instanceof Error ? err.message : "Invalid email or password.";
-            setError(message);
+            setFailure(err);
             throw err;
           }
         }}
         footer={
           <>
-            Don&apos;t have an account?{" "}
+            {text.noAccount}{" "}
             <Link
               href="/register"
-              className="font-medium text-foreground underline underline-offset-4 hover:text-primary transition-colors"
+              className="font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 outline-none transition-colors hover:text-primary focus-visible:text-primary"
             >
-              Sign up
+              {copy.nav.signUp}
             </Link>
           </>
         }
@@ -93,9 +93,9 @@ export default function LoginPage() {
         onDismiss={dismissToast}
         position="top-center"
         placement="fixed"
-        classNames={{ root: "!top-[68px] lg:!top-[90px]" }}
+        classNames={{ root: "!top-[76px]" }}
         portal
       />
-    </div>
+    </main>
   );
 }

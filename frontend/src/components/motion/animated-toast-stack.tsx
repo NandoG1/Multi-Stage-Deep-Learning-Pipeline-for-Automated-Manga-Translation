@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useCopy } from "@/components/language-provider";
 import { EASE_OUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
@@ -114,11 +115,11 @@ const STATUS_ICON: Record<ToastStatus, LucideIcon> = {
 };
 
 const STATUS_CLASS: Record<ToastStatus, string> = {
-  neutral: "text-muted-foreground bg-muted/60",
-  info: "text-primary bg-muted",
-  loading: "text-primary bg-muted",
-  success: "text-emerald-600 bg-emerald-500/10 dark:text-emerald-400",
-  error: "text-destructive bg-destructive/10",
+  neutral: "text-background bg-foreground",
+  info: "text-background bg-foreground",
+  loading: "text-primary-foreground bg-primary",
+  success: "text-background bg-(--color-success)",
+  error: "text-background bg-destructive",
 };
 
 const POSITION_CLASS: Record<ToastPosition, string> = {
@@ -336,6 +337,7 @@ const ToastItem = memo(function ToastItem({
   renderToast?: (toast: AnimatedToast) => ReactNode;
 }) {
   const reduce = useReducedMotion();
+  const copy = useCopy();
   const status = toast.status ?? "neutral";
   const Icon = STATUS_ICON[status];
   const iconNode = icons?.[status] ?? toast.icon ?? <Icon className="h-3.5 w-3.5" />;
@@ -381,7 +383,7 @@ const ToastItem = memo(function ToastItem({
     >
       <div
         className={cn(
-          "relative overflow-hidden rounded-2xl border border-border bg-card/95 p-3 shadow-2xl backdrop-blur-xl",
+          "relative overflow-hidden border-2 border-foreground bg-card p-3",
           classNames?.surface,
         )}
       >
@@ -392,7 +394,7 @@ const ToastItem = memo(function ToastItem({
             <motion.span
               layout
               className={cn(
-                "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full",
+                "inline-flex h-7 w-7 shrink-0 items-center justify-center ",
                 hasDetails && "mt-0.5",
                 STATUS_CLASS[status],
                 classNames?.iconWrap,
@@ -475,7 +477,7 @@ const ToastItem = memo(function ToastItem({
                   type="button"
                   onClick={() => toast.action?.onClick(toast)}
                   className={cn(
-                    "mt-2 inline-flex h-7 items-center rounded-full bg-muted/80 px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted",
+                    "mt-2 inline-flex h-7 items-center border border-foreground px-3 text-xs font-semibold text-foreground transition-colors hover:bg-foreground hover:text-background",
                     classNames?.action,
                   )}
                 >
@@ -488,9 +490,9 @@ const ToastItem = memo(function ToastItem({
               <button
                 type="button"
                 onClick={() => onDismiss?.(toast.id)}
-                aria-label="Dismiss toast"
+                aria-label={copy.toast.dismiss}
                 className={cn(
-                  "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground",
+                  "inline-flex h-7 w-7 shrink-0 items-center justify-center text-foreground transition-colors hover:bg-foreground hover:text-background",
                   classNames?.close,
                 )}
               >

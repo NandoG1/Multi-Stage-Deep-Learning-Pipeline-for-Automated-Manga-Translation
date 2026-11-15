@@ -237,7 +237,7 @@ export function VerticalInlineSlider({
       onPointerCancel={endGesture}
       onLostPointerCapture={endGesture}
       className={cn(
-        "relative h-full min-h-36 w-full touch-none select-none overflow-hidden rounded-lg bg-muted",
+        "relative h-full min-h-36 w-full touch-none select-none overflow-hidden bg-muted",
         TOUCH_GESTURE_CLASS,
         options.disabled
           ? "pointer-events-none opacity-50"
@@ -247,10 +247,10 @@ export function VerticalInlineSlider({
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 inset-y-[2px] overflow-hidden rounded-lg"
+        className="pointer-events-none absolute inset-x-0 inset-y-[2px] overflow-hidden "
       >
         <motion.div
-          className="absolute inset-0 rounded-lg bg-primary/15"
+          className="absolute inset-0 bg-primary/15"
           style={{ y: fillY }}
         />
       </div>
@@ -270,7 +270,7 @@ export function VerticalInlineSlider({
         {ticks.map((top) => (
           <span
             key={top}
-            className="absolute left-1/2 size-1 -translate-x-1/2 rounded-full bg-primary/40"
+            className="absolute left-1/2 size-1 -translate-x-1/2 bg-primary/40"
             style={{ top }}
           />
         ))}
@@ -282,9 +282,9 @@ export function VerticalInlineSlider({
         className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-1 w-6 text-primary"
         style={{ y: handleY }}
       >
-        <motion.span className="absolute left-0 top-0 size-1 rounded-full bg-current" style={{ x: reduce ? 0 : capStart }} />
-        <motion.span className="absolute inset-y-0 left-0 h-1 w-full rounded-full bg-current" style={{ opacity: stemOpacity }} />
-        <motion.span className="absolute right-0 top-0 size-1 rounded-full bg-current" style={{ x: reduce ? 0 : capEnd }} />
+        <motion.span className="absolute left-0 top-0 size-1 bg-current" style={{ x: reduce ? 0 : capStart }} />
+        <motion.span className="absolute inset-y-0 left-0 h-1 w-full bg-current" style={{ opacity: stemOpacity }} />
+        <motion.span className="absolute right-0 top-0 size-1 bg-current" style={{ x: reduce ? 0 : capEnd }} />
       </motion.div>
       <button
         type="button"
@@ -310,7 +310,7 @@ export function VerticalInlineSlider({
             commit(next);
           }
         }}
-        className="absolute inset-0 cursor-inherit touch-none rounded-lg border-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+        className="absolute inset-0 cursor-inherit touch-none border-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       />
     </div>
   );

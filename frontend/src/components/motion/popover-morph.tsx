@@ -125,7 +125,13 @@ export function MorphPopover({
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // Capture phase, and stop there: inside a modal, Escape closes this
+    // popover first instead of taking the whole modal down with it.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      close();
+    };
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
@@ -135,10 +141,10 @@ export function MorphPopover({
       )
         close();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onPointer);
     };
   }, [open, root, close]);
@@ -219,8 +225,8 @@ const MORPH_EXIT = { duration: 0.2, ease: EASE_OUT } as const;
 // A full-size clip keeps content at its final coordinates without box-to-box
 // scale correction. One progress value keeps clip and opacity synchronized;
 // clip-path and the shadow may paint, so this is not a compositor-only morph.
-function clipAt(side: Side, align: Align, radius: number, inset: number) {
-  return `inset(${side === "top" ? inset : 0}% ${align === "start" ? inset : 0}% ${side === "bottom" ? inset : 0}% ${align === "end" ? inset : 0}% round ${radius}px)`;
+function clipAt(side: Side, align: Align, _radius: number, inset: number) {
+  return `inset(${side === "top" ? inset : 0}% ${align === "start" ? inset : 0}% ${side === "bottom" ? inset : 0}% ${align === "end" ? inset : 0}%)`;
 }
 
 export interface MorphPopoverContentProps {
@@ -229,9 +235,9 @@ export interface MorphPopoverContentProps {
   align?: Align;
   /** Gap between trigger and panel, in px. Default 8. */
   sideOffset?: number;
-  /** Panel corner radius, in px. Default 16. */
+  /** Kept for API compatibility; panels are square. */
   radius?: number;
-  /** Draw the surface shadow. Default true. */
+  /** Draw a soft shadow under the surface. Default false: KAI is flat. */
   shadow?: boolean;
   /** Runs after the portalled surface is positioned and visible. */
   onOpenAutoFocus?: (content: HTMLDivElement) => void;
@@ -264,8 +270,8 @@ function MorphPopoverSurface({
   side = "bottom",
   align = "end",
   sideOffset = 8,
-  radius = 16,
-  shadow = true,
+  radius = 0,
+  shadow = false,
   onOpenAutoFocus,
   className,
 }: MorphPopoverContentProps) {
@@ -407,13 +413,12 @@ function MorphPopoverSurface({
         aria-labelledby={ctx.triggerId}
         style={{
           clipPath: reduce ? undefined : clipPath,
-          borderRadius: radius,
           maxHeight: layout ? availableHeight : undefined,
           overflowX: "hidden",
           overflowY: "auto",
         }}
         className={cn(
-          "overflow-hidden border border-border bg-background",
+          "overflow-hidden border-2 border-foreground bg-popover text-popover-foreground",
           className,
         )}
       >

@@ -132,7 +132,7 @@ function ColumnHandle<T>({
     >
       <TableMenu
         ariaLabel={`${column.key} column options`}
-        triggerClassName="flex h-2 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
+        triggerClassName="flex h-2 w-6 items-center justify-center bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
         trigger={<MoreHorizontal className="h-3 w-3" />}
         items={columnMenuItems(column, index, onInsertColumn, onDeleteColumn)}
       />
@@ -189,7 +189,7 @@ export function TableHeader<T>({
       <tr style={{ height: headerHeight }}>
         {selectable ? (
           <th
-            className="sticky top-0 z-30 border-border border-b bg-muted"
+            className="sticky top-0 z-30 border-foreground border-b-2 bg-card"
             style={{ backgroundColor: "var(--color-muted)" }}
           >
             <div className="flex items-center justify-center">
@@ -233,9 +233,9 @@ export function TableHeader<T>({
                   : undefined
               }
               className={cn(
-                "group sticky top-0 z-30 border-border border-b bg-muted p-0 font-medium text-muted-foreground",
+                "group sticky top-0 z-30 border-foreground border-b-2 bg-card p-0 font-semibold text-muted-foreground",
                 active &&
-                  "bg-muted text-foreground shadow-[inset_0_-3px_0_var(--color-primary)]",
+                  "bg-card text-foreground shadow-[inset_0_-4px_0_var(--color-primary)]",
                 "data-[drop=true]:before:absolute data-[drop=true]:before:inset-y-0 data-[drop=true]:before:left-0 data-[drop=true]:before:w-0.5 data-[drop=true]:before:bg-primary",
                 "data-[dropend=true]:after:absolute data-[dropend=true]:after:inset-y-0 data-[dropend=true]:after:right-0 data-[dropend=true]:after:w-0.5 data-[dropend=true]:after:bg-primary",
               )}
@@ -310,7 +310,7 @@ export function TableHeader<T>({
                       onColumnRename(column.key, e.target.value)
                     }
                     className={cn(
-                      "min-w-0 flex-1 truncate appearance-none rounded-md border-0 bg-transparent px-4 font-medium text-muted-foreground outline-none transition-colors focus:bg-muted focus:text-foreground",
+                      "min-w-0 flex-1 truncate appearance-none border-0 bg-transparent px-4 font-medium text-muted-foreground outline-none transition-colors focus:bg-muted focus:text-foreground",
                       alignText(column.align),
                     )}
                   />
@@ -346,7 +346,7 @@ export function TableHeader<T>({
         {trailingFiller ? (
           <th
             aria-hidden
-            className="sticky top-0 z-30 border-border border-b bg-muted"
+            className="sticky top-0 z-30 border-foreground border-b-2 bg-card"
             style={{ backgroundColor: "var(--color-muted)" }}
           />
         ) : null}

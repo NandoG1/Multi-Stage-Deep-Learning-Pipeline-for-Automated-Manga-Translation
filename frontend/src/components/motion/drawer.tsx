@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { EASE_OUT, SPRING_PANEL } from "@/lib/ease";
 import { PresenceGate } from "@/lib/presence-gate";
+import { useCopy } from "@/components/language-provider";
 import { cn } from "@/lib/utils";
 
 const subscribeToMount = () => () => {};
@@ -37,6 +38,7 @@ export function Drawer({
   dismissable = true,
 }: DrawerProps) {
   const reduce = useReducedMotion();
+  const copy = useCopy();
   const isMounted = useSyncExternalStore(
     subscribeToMount,
     getClientSnapshot,
@@ -70,7 +72,7 @@ export function Drawer({
           {({ gate }) => (
             <motion.button
               type="button"
-              aria-label="Close"
+              aria-label={copy.common.close}
               tabIndex={dismissable ? 0 : -1}
               onClick={() => dismissable && onOpenChange(false)}
               initial={{ opacity: 0 }}
@@ -79,7 +81,7 @@ export function Drawer({
               transition={{ duration: 0.25, ease: EASE_OUT }}
               {...gate}
               className={cn(
-                "fixed inset-0 z-[100] h-full w-full cursor-default bg-black/40 backdrop-blur-sm",
+                "fixed inset-0 z-[100] h-full w-full cursor-default bg-black/55",
                 backdropClassName,
               )}
             />
@@ -101,10 +103,10 @@ export function Drawer({
               }
               {...gate}
               className={cn(
-                "fixed inset-y-0 z-[100] flex w-80 max-w-[85vw] flex-col bg-background shadow-2xl",
+                "fixed inset-y-0 z-[100] flex w-80 max-w-[85vw] flex-col bg-background",
                 side === "right"
-                  ? "right-0 border-l border-border"
-                  : "left-0 border-r border-border",
+                  ? "right-0 border-l-2 border-foreground"
+                  : "left-0 border-r-2 border-foreground",
                 className,
               )}
             >

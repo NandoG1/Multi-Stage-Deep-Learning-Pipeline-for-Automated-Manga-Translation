@@ -63,14 +63,14 @@ export const MetallicButton = forwardRef<
         "hover:bg-transparent hover:text-foreground",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
         "shadow-[0_8px_22px_rgba(0,0,0,0.16)]",
-        size === "icon" && "rounded-full",
+        size === "icon" && "",
         className,
       )}
       {...rest}
     >
       <motion.span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-[-18%] z-0 w-[136%] rounded-[inherit] bg-[linear-gradient(105deg,#111_0%,#737373_14%,#fafafa_26%,#525252_38%,#0a0a0a_50%,#a3a3a3_64%,#fff_75%,#404040_87%,#111_100%)]"
+        className="pointer-events-none absolute inset-y-0 left-[-18%] z-0 w-[136%] bg-[linear-gradient(105deg,#111_0%,#737373_14%,#fafafa_26%,#525252_38%,#0a0a0a_50%,#a3a3a3_64%,#fff_75%,#404040_87%,#111_100%)]"
         animate={still ? undefined : { x: ["0%", "13%", "0%"] }}
         transition={still ? undefined : SILVER_DRIFT}
       />
@@ -84,12 +84,12 @@ export const MetallicButton = forwardRef<
 
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-[2px] z-[2] rounded-[inherit] bg-background transition-colors group-hover:bg-muted/40"
+        className="pointer-events-none absolute inset-[2px] z-[2] bg-background transition-colors group-hover:bg-muted/40"
       />
 
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-[2px] z-[3] rounded-[inherit] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),inset_0_-1px_0_rgba(0,0,0,0.16)]"
+        className="pointer-events-none absolute inset-[2px] z-[3] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),inset_0_-1px_0_rgba(0,0,0,0.16)]"
       />
 
       <span className="relative z-10 inline-flex items-center justify-center gap-2">
