@@ -196,11 +196,15 @@ def load_model():
     global _model
     with _load_lock:
         if _model is None:
+            import importlib.util
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
-            cuda = torch.cuda.is_available()
+            # On the GPU only the 4-bit model fits next to the other stages
+            # (4 GB card); without bitsandbytes the model stays on the CPU.
+            cuda = (torch.cuda.is_available() and LOAD_4BIT
+                    and importlib.util.find_spec("bitsandbytes") is not None)
             kwargs = {"dtype": torch.bfloat16 if cuda else torch.float32}
-            if cuda and LOAD_4BIT:
+            if cuda:
                 from transformers import BitsAndBytesConfig
                 kwargs["quantization_config"] = BitsAndBytesConfig(
                     load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)

@@ -13,7 +13,9 @@ ENCODER_PATH = MODEL_DIR / "encoder_model_quantized.onnx"
 DECODER_PATH = MODEL_DIR / "decoder_model_quantized.onnx"
 BASE_MODEL = "kha-white/manga-ocr-base"
 IMAGE_SIZE = 224
-NUM_BEAMS = 4
+# 2 beams read the test page identically to the 4 of manga-ocr's config
+# (18/18 texts) at about half the decoding time.
+NUM_BEAMS = 2
 MAX_LENGTH = 300
 LENGTH_PENALTY = 2.0
 NO_REPEAT_NGRAM_SIZE = 3
@@ -21,6 +23,10 @@ CROP_PAD = 10
 BATCH_SIZE = 16
 # The default thread pool is about 3x slower on hybrid P/E-core laptop CPUs.
 CPU_THREADS = 4
+# The model is dynamically INT8-quantized for the CPU: on onnxruntime's CUDA
+# provider its integer ops fall back to the CPU with hundreds of GPU/CPU
+# copies, which measured slower than the CPU alone, so it always runs there.
+PROVIDERS = ["CPUExecutionProvider"]
 SPECIAL_TOKENS = {"[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"}
 
 _model = None
@@ -40,16 +46,12 @@ def load_model():
                 if not path.is_file():
                     raise FileNotFoundError(f"OCR model not found at {path}")
             vocab = Path(hf_hub_download(BASE_MODEL, "vocab.txt")).read_text(encoding="utf-8").splitlines()
-            providers = [
-                provider for provider in ("CUDAExecutionProvider", "CPUExecutionProvider")
-                if provider in ort.get_available_providers()
-            ]
             options = ort.SessionOptions()
             options.intra_op_num_threads = CPU_THREADS
             options.add_session_config_entry("session.intra_op.allow_spinning", "0")
             _model = {
-                "encoder": ort.InferenceSession(str(ENCODER_PATH), options, providers=providers),
-                "decoder": ort.InferenceSession(str(DECODER_PATH), options, providers=providers),
+                "encoder": ort.InferenceSession(str(ENCODER_PATH), options, providers=PROVIDERS),
+                "decoder": ort.InferenceSession(str(DECODER_PATH), options, providers=PROVIDERS),
                 "vocab": vocab,
                 "start_id": vocab.index("[CLS]"),
                 "eos_id": vocab.index("[SEP]"),

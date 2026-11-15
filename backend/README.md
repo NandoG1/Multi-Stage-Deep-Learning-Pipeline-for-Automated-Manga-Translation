@@ -6,19 +6,34 @@ Library endpoints require a valid JWT access token in the `Authorization: Bearer
 
 `POST /kai/manga/upload` accepts multipart form fields `files` (one PDF or one or more PDF/image files), `title`, and optional `status`. Supported files are PDF, PNG, JPG, and JPEG (maximum request size: 100 MB). Uploaded files are combined into one PDF in selection order; images become individual PDF pages. The backend stores a compact JPEG rendering of the first page as the cover and records the page count, PDF size, and last-read page.
 
+## Models
+
+Each model lives in `app/ml/` with its path as a constant at the top of the module (overridable by an environment variable), is loaded on first use and then kept for the life of the process: `object_detection.py` (YOLO), `manga_ocr.py`, `gatv2.py`, `panel_tagger.py`, `translator.py`, `inpainting_inference.py`, plus `typography.py` and `typesetter.py`. `app/routes/manga.py` only renders the pages and chains the stages.
+
+## GPU inference
+
+Every model runs on the NVIDIA GPU when PyTorch can see one and on the CPU otherwise (the terminal logs `Inference device: ...` on the first translation). The PyPI build of PyTorch is CPU-only, so install the CUDA build after `pip install -r requirements.txt` (CUDA 13.0 works with drivers that report CUDA 13.0 or newer in `nvidia-smi`; stop the backend first, Windows locks the loaded DLLs):
+
+```
+pip install "torch==2.14.1+cu130" "torchvision==0.29.1+cu130" --index-url https://download.pytorch.org/whl/cu130 --extra-index-url https://pypi.org/simple
+```
+
+With a 4 GB GPU, a LaMa crop or tagger batch that runs out of GPU memory is redone on the CPU or image by image instead of failing. The OCR (ONNX INT8) stays on the CPU, and the local Qwen model only uses the GPU in 4-bit with `bitsandbytes` installed.
+
 ## Translate
 
 `POST /kai/manga/translate` accepts `files` (one PDF or multiple PNG/JPG/JPEG images, without mixing PDFs and images). The pipeline currently runs:
 
 1. Element detection with YOLO (`models/best.pt`, override with `YOLO_MODEL_PATH`): panel, text, face, body, onomatopoeia.
 2. Reading order: duplicate boxes of the same class are merged, then panels and the texts inside each panel are ordered right to left and top to bottom. A landscape page is treated as a two-page spread and its right page is read first.
-3. OCR with the fine-tuned manga-ocr, exported to ONNX and INT8-quantized (`models/encoder_model_quantized.onnx` and `models/decoder_model_quantized.onnx`, override the folder with `OCR_MODEL_DIR`): each text box is cropped with 10 px padding and read with beam search (4 beams), giving `ja` on every text.
+3. OCR with the fine-tuned manga-ocr, exported to ONNX and INT8-quantized (`models/encoder_model_quantized.onnx` and `models/decoder_model_quantized.onnx`, override the folder with `OCR_MODEL_DIR`): each text box is cropped with 10 px padding and read with beam search (2 beams; identical to 4 on the test page at half the time), giving `ja` on every text. It runs on the CPU: the INT8 model's integer ops are not supported by onnxruntime's CUDA provider and measured slower there.
 4. Speaker-to-text with GATv2 (`models/manga_gatv2_speaker_attributor.pt`, override with `GATV2_MODEL_PATH`): each text is linked to the most likely character, or to none when the best score is below the threshold.
 5. Panel tagging with the fine-tuned WD EVA02 tagger (`models/tagger_fp16.safetensors`, override with `TAGGER_MODEL_PATH`): each panel gets up to 10 Danbooru tags with probability above 0.8.
+   Character context (`app/ml/character_context.py`): the same tagger runs on the face and body crop of every character that speaks, and its tags are mapped zero-shot to a gender and to the VisEmoComic emotions, stored as `gender`, `emotions` and `tags` on the character and sent to the LLM under "Karakter". On 670 VisEmoComic-labelled characters of the Manga109 test titles, face + body reached emotion macro-F1 0.560 / top-1 0.637 (face only 0.537 / 0.604, body only 0.516 / 0.555); gender is left out when face and body disagree without one being clearly confident.
 
 6. Translation with Qwen3.5 (`Qwen/Qwen3.5-2B`, override with `LLM_MODEL`; a LoRA adapter can be added with `LLM_ADAPTER`): the stage results are combined into one record per page (`llm_pages`) and translated with the research prompt format (`[t01] terjemahan` per line, `full` context level by default, `LLM_LEVEL` to change). Lines the model skips are translated again one by one. The result is stored as `translation` on every text.
 
-7. Inpainting with LaMa (`models/generator_fp16.safetensors`) on a 1170 px high grayscale render of the page; the cleaned page replaces the original in the output PDF (pages with nothing to erase are kept as they are). Only texts that received a translation are erased, so a failed OCR or translation leaves the Japanese instead of a blank. Text in a bright balloon is erased glyph by glyph (dark components inside the box, grown towards the furigana side), which keeps balloon outlines, panel borders and nearby sound effects intact; text on artwork or dark backgrounds erases its whole box. Onomatopoeia are not erased while they are not translated (`INPAINT_ONOMATOPOEIA`). It needs the LaMa repository, which is not vendored; clone it once into `backend/third_party` (ignored by git):
+7. Inpainting with LaMa (`models/generator_fp16.safetensors`, override with `INPAINT_WEIGHTS_PATH`; LaMa repository folder with `LAMA_REPO`) on a 1170 px high grayscale render of the page; the cleaned page replaces the original in the output PDF (pages with nothing to erase are kept as they are). Only texts that received a translation are erased, so a failed OCR or translation leaves the Japanese instead of a blank. Text in a bright balloon is erased glyph by glyph (dark components inside the box, grown towards the furigana side), which keeps balloon outlines, panel borders and nearby sound effects intact; text on artwork or dark backgrounds erases its whole box. Onomatopoeia are not erased while they are not translated (`INPAINT_ONOMATOPOEIA`). It needs the LaMa repository, which is not vendored; clone it once into `backend/third_party` (ignored by git):
 
 ```
 git clone https://github.com/advimman/lama.git third_party/lama

@@ -1,6 +1,5 @@
 import os
 from datetime import timedelta
-from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy.engine import URL
 
@@ -35,19 +34,6 @@ class Config:
         database=os.getenv('POSTGRES_NAME')
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-
-    YOLO_MODEL_PATH = os.getenv(
-        'YOLO_MODEL_PATH',
-        str(Path(__file__).resolve().parent.parent / 'models' / 'best.pt'),
-    )
-    GATV2_MODEL_PATH = os.getenv(
-        'GATV2_MODEL_PATH',
-        str(
-            Path(__file__).resolve().parent.parent
-            / 'models'
-            / 'manga_gatv2_speaker_attributor.pt'
-        ),
-    )
 
     # JWT Settings
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)

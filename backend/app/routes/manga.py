@@ -1,6 +1,5 @@
 from io import BytesIO
 from pathlib import Path
-from threading import Lock
 
 from sqlalchemy.orm import defer
 import cv2
@@ -10,8 +9,11 @@ from PIL import Image
 from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.core import db
-from app.ml.inpainting_inference import boxes_to_mask, inpaint_page, load_inpainter
+from app.ml.character_context import describe_characters
+from app.ml.gatv2 import predict_speakers
+from app.ml.inpainting_inference import boxes_to_mask, get_inpainter, inpaint_page
 from app.ml.manga_ocr import read_page
+from app.ml.object_detection import BATCH_SIZE as DETECTION_BATCH_SIZE, detect
 from app.ml.panel_tagger import tag_page
 from app.ml.translator import TranslationError, translate_record
 from app.ml.typesetter import typeset_page
@@ -25,11 +27,6 @@ ALLOWED_UPLOAD_EXTENSIONS = {'png', 'jpg', 'jpeg', 'pdf'}
 MAX_PAGE_COUNT = 100
 MAX_COVER_EDGE = 400
 MAX_READER_EDGE = 1800
-
-# YOLO settings.
-YOLO_IMAGE_SIZE = 1024
-YOLO_CONFIDENCE = 0.25
-YOLO_BATCH_SIZE = 4
 
 # FOR CHECKING
 DRAW_DETECTIONS = False
@@ -60,10 +57,6 @@ SPEAKER_LINK_COLOR = (0.85, 0.0, 0.85)
 # rendered at the same 1170 px height before cropping.
 OCR_RENDER_HEIGHT = 1170
 
-# LaMa inpainting: generator weights from manga-lama.ipynb and the LaMa repo
-# (github.com/advimman/lama at 786f5936) cloned into backend/third_party/lama.
-INPAINT_WEIGHTS = Path(__file__).resolve().parents[2] / "models" / "generator_fp16.safetensors"
-LAMA_REPO = Path(__file__).resolve().parents[2] / "third_party" / "lama"
 # LaMa was fine-tuned on Manga109 pages, so pages are cleaned at that height.
 INPAINT_RENDER_HEIGHT = 1170
 # Onomatopoeia are not translated yet, so erasing them only damages the
@@ -85,13 +78,7 @@ STROKE_MIN_WHITE = 0.6
 # Same-label YOLO boxes overlapping at least this much are one object.
 DUPLICATE_IOU = 0.6
 
-_yolo_model = None
-_yolo_lock = Lock()
-_speaker_model = None
-_speaker_device = None
-_speaker_lock = Lock()
-_inpainter = None
-_inpainter_lock = Lock()
+_device_logged = False
 
 def is_allowed_file(filename, allowed_set):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in allowed_set
@@ -188,30 +175,13 @@ def populate_legacy_manga_metadata(manga):
     return True
 
 
-def run_yolo(images):
-    """Load the model once, then run it. The lock keeps concurrent requests from sharing it at the same time."""
-    global _yolo_model
-    with _yolo_lock:
-        if _yolo_model is None:
-            model_path = Path(current_app.config["YOLO_MODEL_PATH"])
-            if not model_path.is_file():
-                raise FileNotFoundError(f"YOLO model not found at {model_path}")
-            from ultralytics import YOLO
-            _yolo_model = YOLO(str(model_path))
-        return _yolo_model.predict(
-            images,
-            imgsz=YOLO_IMAGE_SIZE,
-            conf=YOLO_CONFIDENCE,
-            verbose=False,
-        )
-
-
 def detect_manga_pages(pdf_bytes):
+    """YOLO boxes of every page, with bboxes in PDF points of that page."""
     document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         detections = []
-        for start in range(0, document.page_count, YOLO_BATCH_SIZE):
-            stop = min(start + YOLO_BATCH_SIZE, document.page_count)
+        for start in range(0, document.page_count, DETECTION_BATCH_SIZE):
+            stop = min(start + DETECTION_BATCH_SIZE, document.page_count)
             images, scales = [], []
             for page in document.pages(start, stop):
                 edge = max(page.rect.width, page.rect.height)
@@ -220,19 +190,10 @@ def detect_manga_pages(pdf_bytes):
                 images.append(Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples))
                 scales.append(scale)
 
-            for result, scale in zip(run_yolo(images), scales):
-                boxes = result.boxes
+            for page_boxes, scale in zip(detect(images), scales):
                 detections.append([
-                    {
-                        "label": result.names[int(class_id)],
-                        "confidence": round(confidence, 3),
-                        "bbox": [round(value / scale, 2) for value in xyxy],
-                    }
-                    for xyxy, class_id, confidence in zip(
-                        boxes.xyxy.tolist(),
-                        boxes.cls.tolist(),
-                        boxes.conf.tolist(),
-                    )
+                    {**box, "bbox": [round(value / scale, 2) for value in box["bbox"]]}
+                    for box in page_boxes
                 ])
         return detections
     finally:
@@ -346,7 +307,8 @@ def build_page_layout(page_number, width, height, page_boxes):
                         "speaker": {"character_id", "probability"} | None,
                         "speaker_candidates": [{"character_id", "probability", "raw_probability"}]}],
         "characters": [{"id": "char-0", "bbox", "confidence", "panel_id", "face_id",
-                        "source": "body" | "face"}],
+                        "source": "body" | "face",
+                        "gender": "female" | "male" | None, "emotions": [...], "tags": [...]}],
         "faces":      [{"id": "face-0", "bbox", "confidence", "panel_id", "character_id"}],
         "onomatopoeia": [{"id": "sfx-0", "bbox", "confidence", "panel_id"}],
     }
@@ -422,6 +384,9 @@ def build_page_layout(page_number, width, height, page_boxes):
     for character in characters:
         character["panel_id"] = panel_id(character["bbox"])
         character["face_id"] = None
+        character["gender"] = None
+        character["emotions"] = []
+        character["tags"] = []
 
     with_ids(faces, "face")
     for face, owner in zip(faces, face_owners):
@@ -457,38 +422,6 @@ def build_page_layouts(pdf_bytes, detections):
         document.close()
 
 
-def run_speaker_model(image, **graph_inputs):
-    """Load GATv2 once and score every text-character edge of one page.
-
-    Returns (edge_index, raw_probabilities, probabilities) as CPU tensors.
-    """
-    global _speaker_model, _speaker_device
-    from app.ml.gatv2 import (
-        SPEAKER_EDGE,
-        build_speaker_graph,
-        load_speaker_model,
-        score_speaker_edges,
-    )
-
-    graph = build_speaker_graph(**graph_inputs)
-    with _speaker_lock:
-        if _speaker_model is None:
-            model_path = Path(current_app.config["GATV2_MODEL_PATH"])
-            if not model_path.is_file():
-                raise FileNotFoundError(f"GATv2 model not found at {model_path}")
-            import torch
-            _speaker_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            _speaker_model = load_speaker_model(model_path, _speaker_device)
-        raw_probabilities, probabilities = score_speaker_edges(
-            _speaker_model,
-            graph,
-            image,
-            _speaker_device,
-            distance_penalty=SPEAKER_DISTANCE_PENALTY,
-        )
-    return graph[SPEAKER_EDGE].edge_index, raw_probabilities, probabilities
-
-
 def attribute_speakers(pdf_bytes, pages):
     """Fill `speaker` and `speaker_candidates` of every text in `pages` using GATv2."""
     document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
@@ -514,8 +447,9 @@ def attribute_speakers(pdf_bytes, pages):
             def panel_indexes_of(items):
                 return [panel_indexes.get(item["panel_id"], -1) for item in items]
 
-            edge_index, raw_probabilities, probabilities = run_speaker_model(
+            edge_index, raw_probabilities, probabilities = predict_speakers(
                 image,
+                distance_penalty=SPEAKER_DISTANCE_PENALTY,
                 text_boxes=pixels(texts),
                 face_boxes=pixels(faces),
                 body_boxes=pixels(characters),
@@ -628,6 +562,36 @@ def tag_page_panels(pdf_bytes, pages):
         document.close()
 
 
+def describe_page_characters(pdf_bytes, pages):
+    """Fill `gender`, `emotions` and `tags` of every character that speaks a text (tagger on face and body)."""
+    document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        for page, layout in zip(document, pages):
+            speakers = {text["speaker"]["character_id"] for text in layout["texts"] if text["speaker"]}
+            characters = [character for character in layout["characters"] if character["id"] in speakers]
+            edge = max(page.rect.width, page.rect.height)
+            if not characters or edge <= 0:
+                continue
+            scale = MAX_READER_EDGE / edge
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            faces = {face["id"]: face for face in layout["faces"]}
+            crops = []
+            for character in characters:
+                face = faces.get(character["face_id"])
+                crops.append({
+                    "face_box": [value * scale for value in face["bbox"]] if face else None,
+                    # a character made from a face alone has no separate body
+                    "body_box": ([value * scale for value in character["bbox"]]
+                                 if character["source"] == "body" else None),
+                })
+            for character, context in zip(characters, describe_characters(image, crops)):
+                character.update(context)
+        return pages
+    finally:
+        document.close()
+
+
 def _speaker_letter(index):
     letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     return letters[index % 26] * (index // 26 + 1)
@@ -639,7 +603,7 @@ def build_llm_pages(pages):
     Same shape as llm/format.py in the research pipeline:
     {"page_id": "page_001", "page": 1,
      "panels": {"p1": {"tags": [...]}},
-     "characters": {"A": {}},
+     "characters": {"A": {"gender": "female", "emotions": ["joy"]}},
      "lines": [{"id": "t01", "src_id": "text-0", "panel": "p1", "speaker": "A", "ja": "..."}]}
 
     `src_id` points back to the item in `pages` so translations can be placed
@@ -649,6 +613,7 @@ def build_llm_pages(pages):
     """
     records = []
     for page in pages:
+        characters = {character["id"]: character for character in page["characters"]}
         panel_labels = {panel["id"]: f"p{panel['order'] + 1}" for panel in page["panels"]}
         speaker_labels = {}
         lines = []
@@ -675,7 +640,14 @@ def build_llm_pages(pages):
                 for panel in page["panels"]
                 if panel_labels[panel["id"]] in used_panels
             },
-            "characters": {label: {} for label in speaker_labels.values()},
+            "characters": {
+                label: {
+                    key: characters[character_id][key]
+                    for key in ("gender", "emotions")
+                    if characters[character_id].get(key)
+                }
+                for character_id, label in speaker_labels.items()
+            },
             "lines": lines,
         })
     return records
@@ -711,17 +683,6 @@ def translate_pages(pages, llm_pages):
     if error is not None and len(failed) == sum(1 for record in llm_pages if record["lines"]):
         raise error
     return format_fail, failed
-
-
-def get_inpainter():
-    """Load LaMa once per process, on the first request that needs it."""
-    global _inpainter
-    with _inpainter_lock:
-        if _inpainter is None:
-            if not INPAINT_WEIGHTS.is_file() or not (LAMA_REPO / "saicinpainting").is_dir():
-                raise FileNotFoundError(f"LaMa weights or repo missing: {INPAINT_WEIGHTS}, {LAMA_REPO}")
-            _inpainter = load_inpainter(INPAINT_WEIGHTS, LAMA_REPO)
-        return _inpainter
 
 
 def _erase_box(item, scale):
@@ -899,6 +860,15 @@ def draw_speaker_links(pdf_bytes, pages):
 
 @manga_bp.route('/translate', methods=['POST'])
 def translate():
+    global _device_logged
+    if not _device_logged:
+        import torch
+        current_app.logger.info(
+            "Inference device: %s",
+            f"GPU ({torch.cuda.get_device_name(0)})" if torch.cuda.is_available() else "CPU",
+        )
+        _device_logged = True
+
     files = request.files.getlist("files") or request.files.getlist("file")
     files = [file for file in files if file.filename]
     if not files:
@@ -1000,9 +970,10 @@ def translate():
         sum(len(page["texts"]) for page in pages),
     )
 
-    # VISUAL CONTEXT (WD tagger on panels)
+    # VISUAL CONTEXT (WD tagger on panels, and on the face and body of every speaker)
     try:
         tag_page_panels(pdf_bytes, pages)
+        describe_page_characters(pdf_bytes, pages)
     except FileNotFoundError:
         current_app.logger.exception("Tagger model file is missing.")
         return jsonify({"error": "The tagger model is not available on the server."}), 500

@@ -14,7 +14,7 @@ MODEL_PATH = os.getenv(
 )
 BASE_MODEL = "SmilingWolf/wd-eva02-large-tagger-v3"
 TOP_K = 10
-MIN_CONF = 0.8
+MIN_CONF = 0.3
 BATCH_SIZE = 8
 
 _model = None
@@ -73,8 +73,13 @@ def preprocess(image, model):
     return x[::-1] if model["bgr"] else x
 
 
+def _forward(net, x, device):
+    with torch.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
+        return torch.sigmoid(net(x).float()).cpu().numpy()
+
+
 def predict_probs(images, batch_size=BATCH_SIZE):
-    """Raw sigmoid probabilities, shape (len(images), number of tags)."""
+    """Raw sigmoid probabilities, shape (len(images), number of tags); a batch that runs out of GPU memory is redone image by image."""
     if not images:
         return np.empty((0, 0), np.float32)
     model = load_model()
@@ -84,9 +89,11 @@ def predict_probs(images, batch_size=BATCH_SIZE):
         for start in range(0, len(images), batch_size):
             batch = np.stack([preprocess(image, model) for image in images[start:start + batch_size]])
             x = torch.from_numpy(batch).to(device)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
-                logits = net(x)
-            chunks.append(torch.sigmoid(logits.float()).cpu().numpy())
+            try:
+                chunks.append(_forward(net, x, device))
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                chunks.extend(_forward(net, x[index:index + 1], device) for index in range(len(x)))
     return np.concatenate(chunks)
 
 

@@ -6,6 +6,9 @@ mirrors RawManga109Dataset.get() from the same notebook; keep both in sync
 when the model is retrained.
 """
 import math
+import os
+from pathlib import Path
+from threading import Lock
 
 import torch
 import torch.nn as nn
@@ -15,6 +18,11 @@ from torch_geometric.data import HeteroData
 from torch_geometric.nn import GATv2Conv, HeteroConv
 from torchvision.models import resnet50
 from torchvision.ops import roi_align
+
+MODEL_PATH = Path(os.getenv(
+    "GATV2_MODEL_PATH",
+    Path(__file__).resolve().parents[2] / "models" / "manga_gatv2_speaker_attributor.pt",
+))
 
 SPEAKER_EDGE = ("text", "spoken_by_body", "body")
 NODE_TYPES = ("text", "face", "body", "panel")
@@ -159,6 +167,39 @@ def load_speaker_model(checkpoint_path, device):
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     model.load_state_dict(checkpoint["model_state_dict"])
     return model.to(device).eval()
+
+
+_model = None
+_device = None
+_load_lock = Lock()
+_infer_lock = Lock()
+
+
+def load_model():
+    """Load the GATv2 checkpoint once per process (GPU when available); returns (model, device)."""
+    global _model, _device
+    with _load_lock:
+        if _model is None:
+            if not MODEL_PATH.is_file():
+                raise FileNotFoundError(f"GATv2 model not found at {MODEL_PATH}")
+            _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            _model = load_speaker_model(MODEL_PATH, _device)
+        return _model, _device
+
+
+def predict_speakers(image, distance_penalty=True, **graph_inputs):
+    """Score every text-character edge of one page.
+
+    `graph_inputs` are the arguments of build_speaker_graph. Returns
+    (edge_index, raw_probabilities, probabilities) as CPU tensors.
+    """
+    graph = build_speaker_graph(**graph_inputs)
+    model, device = load_model()
+    with _infer_lock:
+        raw_probabilities, probabilities = score_speaker_edges(
+            model, graph, image, device, distance_penalty=distance_penalty
+        )
+    return graph[SPEAKER_EDGE].edge_index, raw_probabilities, probabilities
 
 
 def _spatial_features(boxes, page_w, page_h):

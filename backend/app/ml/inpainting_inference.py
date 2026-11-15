@@ -1,16 +1,25 @@
 """LaMa (big-lama FFC generator) inpainting for grayscale manga pages, from manga-lama.ipynb."""
 from __future__ import annotations
 
+import copy
 import math
+import os
 import sys
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterable, Sequence
 
 import cv2
 import numpy as np
 import torch
+
+WEIGHTS_PATH = Path(os.getenv(
+    "INPAINT_WEIGHTS_PATH", Path(__file__).resolve().parents[2] / "models" / "generator_fp16.safetensors"
+))
+# github.com/advimman/lama at 786f5936, cloned (not vendored) into backend/third_party/lama.
+LAMA_REPO = Path(os.getenv("LAMA_REPO", Path(__file__).resolve().parents[2] / "third_party" / "lama"))
 
 FALLBACK_GENERATOR: dict[str, Any] = dict(
     kind="ffc_resnet", input_nc=4, output_nc=3, ngf=64, n_downsampling=3, n_blocks=18, add_out_act="sigmoid",
@@ -20,14 +29,17 @@ FALLBACK_GENERATOR: dict[str, Any] = dict(
 )
 
 _colour_warned = False
+_default_inpainter = None
+_default_lock = Lock()
 
 
 @dataclass
 class Inpainter:
-    """A loaded generator and the device it runs on."""
+    """A loaded generator and the device it runs on (plus a CPU copy made on a GPU out-of-memory)."""
 
     model: torch.nn.Module
     device: torch.device
+    cpu_model: torch.nn.Module | None = None
 
 
 def dequantize_state(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -77,6 +89,17 @@ def load_inpainter(
     return Inpainter(model.float().to(target).eval(), target)
 
 
+def get_inpainter() -> Inpainter:
+    """The inpainter for WEIGHTS_PATH and LAMA_REPO, loaded once per process."""
+    global _default_inpainter
+    with _default_lock:
+        if _default_inpainter is None:
+            if not WEIGHTS_PATH.is_file() or not (LAMA_REPO / "saicinpainting").is_dir():
+                raise FileNotFoundError(f"LaMa weights or repo missing: {WEIGHTS_PATH}, {LAMA_REPO}")
+            _default_inpainter = load_inpainter(WEIGHTS_PATH, LAMA_REPO)
+        return _default_inpainter
+
+
 def boxes_to_mask(
     hw: Sequence[int],
     boxes_xyxy: Iterable[Sequence[float]],
@@ -112,17 +135,32 @@ def _to_gray(page: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(page.astype(np.uint8, copy=False), code)
 
 
-def run_crop(inpainter: Inpainter, image: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """Inpaint one grayscale crop; returns the uint8 composite of the same size."""
+def _run_crop_on(model: torch.nn.Module, device: torch.device, image: np.ndarray, mask: np.ndarray) -> np.ndarray:
     height, width = image.shape
     pad = ((0, (-height) % 8), (0, (-width) % 8))
     img = torch.from_numpy(np.pad(image, pad, mode="edge")).float().div(255)[None, None].repeat(1, 3, 1, 1)
     hole = torch.from_numpy(np.pad(mask, pad, mode="edge").astype(np.float32))[None, None]
-    img, hole = img.to(inpainter.device), hole.to(inpainter.device)
+    img, hole = img.to(device), hole.to(device)
     with torch.inference_mode():
-        pred = inpainter.model(torch.cat([img * (1 - hole), hole], 1))
+        pred = model(torch.cat([img * (1 - hole), hole], 1))
         composite = hole * pred + (1 - hole) * img
     return composite[0, 0, :height, :width].mul(255).round().clamp(0, 255).byte().cpu().numpy()
+
+
+def run_crop(inpainter: Inpainter, image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Inpaint one grayscale crop; returns the uint8 composite of the same size.
+
+    A crop that does not fit in GPU memory is run on a CPU copy of the model.
+    """
+    try:
+        return _run_crop_on(inpainter.model, inpainter.device, image, mask)
+    except torch.cuda.OutOfMemoryError:
+        if inpainter.device.type != "cuda":
+            raise
+        torch.cuda.empty_cache()
+        if inpainter.cpu_model is None:
+            inpainter.cpu_model = copy.deepcopy(inpainter.model).cpu()
+        return _run_crop_on(inpainter.cpu_model, torch.device("cpu"), image, mask)
 
 
 def _span(low: int, high: int, context: int, min_size: int, limit: int) -> tuple[int, int]:
