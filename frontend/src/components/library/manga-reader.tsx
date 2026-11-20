@@ -34,6 +34,7 @@ import {
   MorphPopoverTrigger,
 } from "@/components/motion/popover-morph";
 import { InlineSlider } from "@/components/motion/range-slider-inline";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { useLanguage } from "@/components/language-provider";
 import { localizeError, type Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
@@ -45,6 +46,50 @@ type ReaderMode = "page" | "continuous";
 type ReadingDirection = "rtl" | "ltr";
 type FitMode = "height" | "width";
 type Side = "left" | "right";
+type SettingsTab = "general" | "filter";
+type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "lighten" | "darken";
+
+/** How the pages are recoloured. Nothing here touches the stored manga. */
+type PageFilter = {
+  customBrightness: boolean;
+  /** Percent; 100 leaves the page as it is. */
+  brightness: number;
+  grayscale: boolean;
+  inverted: boolean;
+  colorFilter: boolean;
+  red: number;
+  green: number;
+  blue: number;
+  /** Percent of the colour laid over the page. */
+  intensity: number;
+  blend: BlendMode;
+};
+
+// The colour starts as a warm tint, the usual choice for reading at night.
+// Every number sits on one of its slider's snap stops.
+const DEFAULT_FILTER: PageFilter = {
+  customBrightness: false,
+  brightness: 100,
+  grayscale: false,
+  inverted: false,
+  colorFilter: false,
+  red: 255,
+  green: 170,
+  blue: 85,
+  intensity: 30,
+  blend: "normal",
+};
+
+const BLEND_MODES = [
+  { value: "normal", label: "blendNormal" },
+  { value: "multiply", label: "blendMultiply" },
+  { value: "screen", label: "blendScreen" },
+  { value: "overlay", label: "blendOverlay" },
+  { value: "lighten", label: "blendLighten" },
+  { value: "darken", label: "blendDarken" },
+] as const satisfies readonly { value: BlendMode; label: keyof MangaReaderLabels }[];
+
+const COLOR_CHANNELS = ["red", "green", "blue"] as const;
 
 /** Share of the page area on each side that turns the page when clicked. */
 const EDGE_ZONE = 0.22;
@@ -52,6 +97,10 @@ const MIN_ZOOM = 50;
 const MAX_ZOOM = 200;
 /** Pointer travel (px) after which a press counts as a pan, not a click. */
 const PAN_THRESHOLD = 4;
+/** Distance (px) one press of the up or down arrow scrolls the pages. */
+const KEY_SCROLL_STEP = 120;
+/** Distance (px) per repeat while an arrow is held; smaller, as repeats come fast. */
+const KEY_SCROLL_REPEAT = 40;
 
 /** Phones read a portrait page best at full width. */
 function initialFit(): FitMode {
@@ -65,13 +114,11 @@ function ReaderControlPopover({
   label,
   children,
   icon,
-  variant = "outline",
   contentClassName = "w-72 p-3",
 }: {
   label: string;
   children: ReactNode | ((close: () => void) => ReactNode);
   icon: ReactNode;
-  variant?: "outline" | "ghost";
   contentClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -80,7 +127,7 @@ function ReaderControlPopover({
       <MorphPopoverTrigger>
         <Button
           type="button"
-          variant={variant}
+          variant="ghost"
           size="icon"
           aria-label={label}
           title={label}
@@ -164,12 +211,17 @@ export function MangaReader({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const pinchedRef = useRef(false);
+  // Where the current page sat in the view before the page spacing changed.
+  const gapAnchorRef = useRef<{ page: number; offset: number } | null>(null);
   const [mode, setMode] = useState<ReaderMode>("page");
   const [direction, setDirection] = useState<ReadingDirection>("rtl");
   const [fit, setFit] = useState<FitMode>(initialFit);
   const [zoom, setZoom] = useState(100);
   const [doublePage, setDoublePage] = useState(false);
   const [firstPageOffset, setFirstPageOffset] = useState(true);
+  const [pageGap, setPageGap] = useState(true);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [filter, setFilter] = useState<PageFilter>(DEFAULT_FILTER);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   // Fallback for browsers without element fullscreen (iPhone Safari): the
   // reader covers the viewport from a portal instead.
@@ -407,6 +459,34 @@ export function MangaReader({
     });
   }, [direction, mode, page, viewport]);
 
+  const pageOffsetInView = useCallback(
+    (pageNumber: number) => {
+      const section = viewport?.querySelector<HTMLElement>(
+        `[data-reader-page="${pageNumber}"]`,
+      );
+      if (!viewport || !section) return null;
+      return section.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    },
+    [viewport],
+  );
+
+  const changePageGap = (next: boolean) => {
+    if (next === pageGap) return;
+    const offset = pageOffsetInView(page);
+    gapAnchorRef.current = offset === null ? null : { page, offset };
+    setPageGap(next);
+  };
+
+  // Adding or removing the gaps moves every later page; scroll so the page
+  // being read stays exactly where it was.
+  useLayoutEffect(() => {
+    const anchor = gapAnchorRef.current;
+    if (!anchor || !viewport) return;
+    gapAnchorRef.current = null;
+    const offset = pageOffsetInView(anchor.page);
+    if (offset !== null) viewport.scrollTop += offset - anchor.offset;
+  }, [pageGap, pageOffsetInView, viewport]);
+
   /**
    * Zooms while keeping one point still: the given screen point (cursor or
    * pinch centre), or the middle of the view.
@@ -604,11 +684,29 @@ export function MangaReader({
         turnPage(-1);
       } else if (event.key === "Escape" && nativeFullscreen) {
         void document.exitFullscreen().catch(() => undefined);
+      } else if (
+        ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key) &&
+        !event.ctrlKey && !event.metaKey && !event.altKey
+      ) {
+        // Up and down move through the pages wherever the focus is, so
+        // continuous scroll reads from the keyboard without clicking the
+        // pages first. They also move a single page that is taller than the view.
+        if (!viewport || viewport.scrollHeight <= viewport.clientHeight + 1) return;
+        event.preventDefault();
+        const sign = event.key === "ArrowDown" || event.key === "PageDown" ? 1 : -1;
+        const distance = event.key.startsWith("Page")
+          ? viewport.clientHeight * 0.9
+          : event.repeat ? KEY_SCROLL_REPEAT : KEY_SCROLL_STEP;
+        // A held key repeats faster than a smooth scroll can finish.
+        viewport.scrollBy({
+          top: sign * distance,
+          behavior: event.repeat ? "auto" : "smooth",
+        });
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [direction, nativeFullscreen, ownsKeyboard, page, totalPages, turnPage]);
+  }, [direction, nativeFullscreen, ownsKeyboard, page, totalPages, turnPage, viewport]);
 
   useEffect(() => {
     const preventCasualSave = (event: KeyboardEvent) => {
@@ -668,6 +766,22 @@ export function MangaReader({
     void loadPage(pageNumber);
   };
 
+  const updateFilter = (patch: Partial<PageFilter>) =>
+    setFilter((current) => ({ ...current, ...patch }));
+  const filterChanged = (Object.keys(DEFAULT_FILTER) as (keyof PageFilter)[]).some(
+    (key) => filter[key] !== DEFAULT_FILTER[key],
+  );
+  // Grayscale and inversion recolour the page itself. The colour filter is a
+  // sheet laid over it, and brightness dims or lifts the result of both.
+  const inkFilter =
+    [filter.grayscale && "grayscale(1)", filter.inverted && "invert(1)"]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const brightnessFilter =
+    filter.customBrightness && filter.brightness !== 100
+      ? `brightness(${filter.brightness / 100})`
+      : undefined;
+
   const pageImage = (
     pageNumber: number,
     className: string,
@@ -676,7 +790,12 @@ export function MangaReader({
     const src = imageUrls[pageNumber];
     if (src) {
       return (
-        <div className="relative shrink-0 select-none" style={imageStyle}>
+        // isolate: the colour sheet blends with this page only, never with
+        // the dark stage behind it.
+        <div
+          className="relative isolate shrink-0 select-none"
+          style={{ ...imageStyle, filter: brightnessFilter }}
+        >
           <Image
             src={src}
             alt={`${title}, ${labels.page} ${pageNumber}`}
@@ -696,7 +815,18 @@ export function MangaReader({
               );
             }}
             className={`size-full select-none object-contain ${className}`}
+            style={{ filter: inkFilter }}
           />
+          {filter.colorFilter && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundColor: `rgba(${filter.red}, ${filter.green}, ${filter.blue}, ${filter.intensity / 100})`,
+                mixBlendMode: filter.blend,
+              }}
+            />
+          )}
         </div>
       );
     }
@@ -847,7 +977,6 @@ export function MangaReader({
                 <ReaderControlPopover
                   label={labels.more}
                   icon={<MoreHorizontal />}
-                  variant="ghost"
                   contentClassName="w-52 p-0"
                 >
                   {(close) => actions.map((action) => (
@@ -871,7 +1000,21 @@ export function MangaReader({
             </>
           )}
           <ReaderControlPopover label={labels.displayMode} icon={<Settings2 />}>
-            <div className="space-y-3.5">
+            <Tabs
+              value={settingsTab}
+              onValueChange={(value) => setSettingsTab(value === "filter" ? "filter" : "general")}
+            >
+              <TabsList className="grid w-full grid-cols-2" aria-label={labels.settingsTabs}>
+                <TabsTrigger value="general" className="h-9 w-full py-0">
+                  {labels.general}
+                </TabsTrigger>
+                <TabsTrigger value="filter" className="h-9 w-full py-0">
+                  {labels.customFilter}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {settingsTab === "general" ? (
+            <div className="mt-3 space-y-3.5">
               <ControlGroup label={labels.layout}>
                 <ControlOption
                   label={labels.singlePage}
@@ -928,7 +1071,120 @@ export function MangaReader({
                   />
                 </ControlGroup>
               )}
+              {mode === "continuous" && (
+                <ControlGroup label={labels.pageGap}>
+                  <ControlOption
+                    label={labels.gapBetweenPages}
+                    selected={pageGap}
+                    onClick={() => changePageGap(true)}
+                  />
+                  <ControlOption
+                    label={labels.noGap}
+                    selected={!pageGap}
+                    onClick={() => changePageGap(false)}
+                  />
+                </ControlGroup>
+              )}
             </div>
+            ) : (
+            <div className="mt-3 space-y-3">
+              <div className="border border-foreground bg-card">
+                <ControlOption
+                  label={labels.customBrightness}
+                  selected={filter.customBrightness}
+                  onClick={() => updateFilter({ customBrightness: !filter.customBrightness })}
+                />
+                {filter.customBrightness && (
+                  <FilterSlider
+                    label={labels.brightness}
+                    value={filter.brightness}
+                    min={20}
+                    max={200}
+                    step={5}
+                    format={(value) => `${Math.round(value)}%`}
+                    onValueChange={(brightness) => updateFilter({ brightness })}
+                  />
+                )}
+                <ControlOption
+                  label={labels.grayscale}
+                  selected={filter.grayscale}
+                  onClick={() => updateFilter({ grayscale: !filter.grayscale })}
+                />
+                <ControlOption
+                  label={labels.inverted}
+                  selected={filter.inverted}
+                  onClick={() => updateFilter({ inverted: !filter.inverted })}
+                />
+                <ControlOption
+                  label={labels.customColorFilter}
+                  selected={filter.colorFilter}
+                  onClick={() => updateFilter({ colorFilter: !filter.colorFilter })}
+                />
+                {filter.colorFilter && (
+                  <>
+                    {COLOR_CHANNELS.map((channel) => (
+                      <FilterSlider
+                        key={channel}
+                        label={labels[channel]}
+                        value={filter[channel]}
+                        min={0}
+                        max={255}
+                        step={1}
+                        format={(value) => String(Math.round(value))}
+                        onValueChange={(value) => updateFilter({ [channel]: value })}
+                      />
+                    ))}
+                    <FilterSlider
+                      label={labels.intensity}
+                      value={filter.intensity}
+                      min={10}
+                      max={100}
+                      step={5}
+                      format={(value) => `${Math.round(value)}%`}
+                      onValueChange={(intensity) => updateFilter({ intensity })}
+                    />
+                    <div className="px-3 pb-3 pt-2.5">
+                      <p className="text-xs font-semibold text-muted-foreground">
+                        {labels.blendMode}
+                      </p>
+                      <div
+                        role="group"
+                        aria-label={labels.blendMode}
+                        className="mt-1.5 grid grid-cols-3 gap-px border border-foreground bg-border"
+                      >
+                        {BLEND_MODES.map((blend) => (
+                          <button
+                            key={blend.value}
+                            type="button"
+                            aria-pressed={filter.blend === blend.value}
+                            className={cn(
+                              "min-h-9 px-1 text-xs outline-none transition-colors hover:bg-foreground hover:text-background focus-visible:bg-foreground focus-visible:text-background",
+                              filter.blend === blend.value
+                                ? "bg-foreground font-semibold text-background"
+                                : "bg-card font-medium text-muted-foreground",
+                            )}
+                            onClick={() => updateFilter({ blend: blend.value })}
+                          >
+                            {labels[blend.label]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full"
+                disabled={!filterChanged}
+                onClick={() => setFilter(DEFAULT_FILTER)}
+              >
+                {labels.resetFilters}
+              </Button>
+            </div>
+            )}
           </ReaderControlPopover>
           <ReaderControlPopover label={labels.zoom} icon={<ZoomIn />}>
             <InlineSlider
@@ -1113,9 +1369,10 @@ export function MangaReader({
             onPointerCancel={panHandlers.onPointerUp}
           >
             {/* w-max + auto margins: zoomed pages stay reachable on both
-                sides. Each page is exactly its own size with a small gap, so
-                zooming out brings pages closer instead of leaving holes. */}
-            <div className="flex w-max min-w-full flex-col gap-2 py-2">
+                sides. Each page is exactly its own size, so zooming out
+                brings pages closer instead of leaving holes. The small gap
+                between them is the reader's choice. */}
+            <div className={cn("flex w-max min-w-full flex-col", pageGap && "gap-2 py-2")}>
               {Array.from({ length: totalPages }, (_, index) => {
                 const pageNumber = index + 1;
                 const size = getPageSize(pageNumber);
@@ -1195,6 +1452,40 @@ function ControlGroup({
     <div className="space-y-1">
       <p className="text-xs font-semibold text-muted-foreground">{label}</p>
       <div className="border border-foreground bg-card">{children}</div>
+    </div>
+  );
+}
+
+/** A slider that sits as one row inside a settings box. */
+function FilterSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  format,
+  onValueChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  format: (value: number) => string;
+  onValueChange: (value: number) => void;
+}) {
+  return (
+    <div className="border-b border-border last:border-b-0">
+      <InlineSlider
+        label={label}
+        aria-label={label}
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        format={format}
+        onValueChange={onValueChange}
+      />
     </div>
   );
 }

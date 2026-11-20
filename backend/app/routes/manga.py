@@ -1,3 +1,5 @@
+import time
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 
@@ -10,15 +12,17 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.core import db
 from app.ml.character_context import describe_characters
+from app.ml.character_identity import assign_identities, face_crop, head_crop
 from app.ml.gatv2 import predict_speakers
 from app.ml.inpainting_inference import boxes_to_mask, get_inpainter, inpaint_page
-from app.ml.manga_ocr import read_page
+from app.ml.manga_ocr import plausible_sound_effect, read_page
 from app.ml.object_detection import BATCH_SIZE as DETECTION_BATCH_SIZE, detect
 from app.ml.panel_tagger import tag_page
-from app.ml.translator import TranslationError, translate_record
+from app.ml.translator import SFX_SPEAKER, TranslationError, translate_record
 from app.ml.typesetter import typeset_page
 from app.ml.typography import analyze_text, harmonize_page
 from app.models import Manga, MangaStatus
+from app.routes import manga_log
 
 manga_bp = Blueprint('manga', __name__)
 
@@ -29,6 +33,9 @@ MAX_COVER_EDGE = 400
 MAX_READER_EDGE = 1800
 
 # FOR CHECKING
+# Log every stage's result per page and text (OCR text, speakers, tags, the
+# LLM's JSON, ...); False logs only one summary line per stage.
+LOG_STAGE_DETAILS = True
 DRAW_DETECTIONS = False
 DETECTION_COLORS = {
     "body": (0.2, 0.5, 1.0),
@@ -53,16 +60,36 @@ SPEAKER_FACE_AS_BODY = True
 DRAW_SPEAKERS = False
 SPEAKER_LINK_COLOR = (0.85, 0.0, 0.85)
 
+# Character identity (MobileNetV4) was trained on face crops from Manga109
+# pages, so pages are rendered at the same 1170 px height before cropping.
+IDENTITY_RENDER_HEIGHT = 1170
+
 # OCR was fine-tuned on text crops from Manga109 pages, so pages are
 # rendered at the same 1170 px height before cropping.
 OCR_RENDER_HEIGHT = 1170
 
 # LaMa was fine-tuned on Manga109 pages, so pages are cleaned at that height.
 INPAINT_RENDER_HEIGHT = 1170
-# Onomatopoeia are not translated yet, so erasing them only damages the
-# artwork (large hand-drawn SFX leave smeared holes). Enable together with SFX
-# translation and typesetting.
-INPAINT_ONOMATOPOEIA = False
+# Only translated sound effects are erased and replaced by their caption: a
+# caption drawn over the untouched original left fragments of it around the
+# caption. Untranslated ones stay as drawn (erasing every SFX left smeared
+# holes in the artwork where large ones crossed the drawing).
+INPAINT_ONOMATOPOEIA = True
+
+# Sound effects (onomatopoeia) are translated and typeset in a display font.
+# The OCR was trained on dialogue: on Manga109 sound effects (COO annotations)
+# it reads about half nearly right, so only short kana readings with a
+# confidence of at least SFX_MIN_CONFIDENCE are translated (87-91% nearly
+# right on two samples of 250, about 45% of them kept); the others stay in
+# Japanese.
+TRANSLATE_ONOMATOPOEIA = True
+SFX_OCR_PAD = 0
+SFX_MIN_CONFIDENCE = 0.8
+# Below this YOLO confidence an "onomatopoeia" box is often dialogue or other
+# writing (on 665 detections in 12 Manga109 titles: 53-73% real SFX under 0.5,
+# 90-99% above). Translated SFX are 97.0% real at 0.5 versus 91.4% with every
+# box, keeping 320 of the 352 real ones.
+SFX_MIN_DETECTION = 0.5
 # Furigana often sits just outside the YOLO text box (right of vertical
 # columns, above horizontal lines). The erase box grows by this fraction of
 # the character size on that side, and by TEXT_PAD on the others.
@@ -308,9 +335,13 @@ def build_page_layout(page_number, width, height, page_boxes):
                         "speaker_candidates": [{"character_id", "probability", "raw_probability"}]}],
         "characters": [{"id": "char-0", "bbox", "confidence", "panel_id", "face_id",
                         "source": "body" | "face",
+                        "identity": "person-0" | None,   (same person across all pages of the upload)
+                        "identity_crop": "face" | "head" | None,
                         "gender": "female" | "male" | None, "emotions": [...], "tags": [...]}],
         "faces":      [{"id": "face-0", "bbox", "confidence", "panel_id", "character_id"}],
-        "onomatopoeia": [{"id": "sfx-0", "bbox", "confidence", "panel_id"}],
+        "onomatopoeia": [{"id": "sfx-0", "bbox", "confidence", "panel_id",
+                          "ja": accepted OCR text | None, "ocr": {"text", "confidence"} | None,
+                          "translation": "Indonesian sound effect" | None}],
     }
     """
     def entries(label):
@@ -384,6 +415,8 @@ def build_page_layout(page_number, width, height, page_boxes):
     for character in characters:
         character["panel_id"] = panel_id(character["bbox"])
         character["face_id"] = None
+        character["identity"] = None
+        character["identity_crop"] = None
         character["gender"] = None
         character["emotions"] = []
         character["tags"] = []
@@ -398,6 +431,9 @@ def build_page_layout(page_number, width, height, page_boxes):
     onomatopoeia = with_ids(page_order(entries("onomatopoeia")), "sfx")
     for effect in onomatopoeia:
         effect["panel_id"] = panel_id(effect["bbox"])
+        effect["ja"] = None
+        effect["ocr"] = None
+        effect["translation"] = None
 
     return {
         "page_number": page_number,
@@ -494,13 +530,52 @@ def attribute_speakers(pdf_bytes, pages):
         document.close()
 
 
+def identify_characters(pdf_bytes, pages):
+    """Fill `identity` of every character: one "person-N" per person across all pages of the upload.
+
+    Each character is cropped as the identity model was trained (its face,
+    or the top of its body when no face was detected); all crops of the
+    upload are clustered together, so a person keeps one identity across
+    panels and pages.
+    """
+    document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        crops, owners = [], []
+        for page, layout in zip(document, pages):
+            if not layout["characters"] or page.rect.height <= 0:
+                continue
+            scale = IDENTITY_RENDER_HEIGHT / page.rect.height
+            gray = Image.fromarray(_render_gray(page, scale))
+            faces = {face["id"]: face for face in layout["faces"]}
+            for character in layout["characters"]:
+                face = faces.get(character["face_id"])
+                # a character made from a face alone has the face as its box
+                face_box = face["bbox"] if face else character["bbox"] if character["source"] == "face" else None
+                if face_box is not None:
+                    crops.append(face_crop(gray, [value * scale for value in face_box]))
+                    character["identity_crop"] = "face"
+                else:
+                    crops.append(head_crop(gray, [value * scale for value in character["bbox"]]))
+                    character["identity_crop"] = "head"
+                owners.append(character)
+        for character, person in zip(owners, assign_identities(crops)):
+            character["identity"] = f"person-{person}"
+        return pages
+    finally:
+        document.close()
+
+
 def read_page_texts(pdf_bytes, pages):
-    """Fill `ja` of every text in `pages` with the OCR result."""
+    """Fill `ja` of every text, and of the sound effects the OCR reads reliably."""
     document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         for page, layout in zip(document, pages):
             texts = layout["texts"]
-            if not texts or page.rect.height <= 0:
+            effects = [
+                effect for effect in layout["onomatopoeia"]
+                if TRANSLATE_ONOMATOPOEIA and effect["confidence"] >= SFX_MIN_DETECTION
+            ]
+            if not (texts or effects) or page.rect.height <= 0:
                 continue
             scale = OCR_RENDER_HEIGHT / page.rect.height
             pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
@@ -508,6 +583,14 @@ def read_page_texts(pdf_bytes, pages):
             boxes = [[value * scale for value in text["bbox"]] for text in texts]
             for text, ja in zip(texts, read_page(image, boxes)):
                 text["ja"] = ja
+            # sound effects: tight crop (no neighbouring dialogue), kept only when plausible and confident
+            boxes = [[value * scale for value in effect["bbox"]] for effect in effects]
+            for effect, (reading, confidence) in zip(
+                effects, read_page(image, boxes, pad=SFX_OCR_PAD, with_confidence=True)
+            ):
+                effect["ocr"] = {"text": reading, "confidence": round(confidence, 3)}
+                accepted = confidence >= SFX_MIN_CONFIDENCE and plausible_sound_effect(reading)
+                effect["ja"] = reading if accepted else None
         return pages
     finally:
         document.close()
@@ -608,28 +691,62 @@ def build_llm_pages(pages):
 
     `src_id` points back to the item in `pages` so translations can be placed
     on the page again. Texts without OCR output are left out, as in the
-    research pipeline. Speaker letters are page-local until the identity
-    stage links characters across pages.
+    research pipeline. Sound effects with an accepted reading come after the
+    dialogue with the speaker SFX_SPEAKER.
+
+    Speaker letters are shared by the whole upload, as in the research
+    pipeline: one letter per person found by the identity stage (per
+    character box when that stage did not run), lettered in the order the
+    people first speak. A person's gender is the majority over all their
+    described appearances in the upload; their emotions on a page combine
+    that page's appearances ("neutral" only when nothing else was found).
     """
+    def person(page, character):
+        return character.get("identity") or f"page-{page['page_number']}:{character['id']}"
+
+    letters, gender_votes = {}, {}
+    for page in pages:
+        characters = {character["id"]: character for character in page["characters"]}
+        for text in page["texts"]:
+            if text["ja"] and text["speaker"]:
+                speaker = person(page, characters[text["speaker"]["character_id"]])
+                letters.setdefault(speaker, _speaker_letter(len(letters)))
+        for character in page["characters"]:
+            if character["gender"]:
+                gender_votes.setdefault(person(page, character), Counter())[character["gender"]] += 1
+    genders = {speaker: votes.most_common(1)[0][0] for speaker, votes in gender_votes.items()}
+
     records = []
     for page in pages:
         characters = {character["id"]: character for character in page["characters"]}
         panel_labels = {panel["id"]: f"p{panel['order'] + 1}" for panel in page["panels"]}
-        speaker_labels = {}
+        appearances = {}
         lines = []
         for text in page["texts"]:
             if not text["ja"]:
                 continue
-            speaker = text["speaker"]
-            if speaker and speaker["character_id"] not in speaker_labels:
-                speaker_labels[speaker["character_id"]] = _speaker_letter(len(speaker_labels))
+            letter = None
+            if text["speaker"]:
+                character = characters[text["speaker"]["character_id"]]
+                letter = letters[person(page, character)]
+                appearances.setdefault(letter, (person(page, character), []))[1].append(character)
             lines.append({
                 "id": f"t{len(lines) + 1:02d}",
                 "src_id": text["id"],
                 "panel": panel_labels.get(text["panel_id"]),
-                "speaker": speaker_labels[speaker["character_id"]] if speaker else None,
+                "speaker": letter,
                 "ja": text["ja"],
             })
+        # sound effects follow the dialogue, as in the research pipeline's translate_sfx
+        for effect in page["onomatopoeia"]:
+            if effect["ja"]:
+                lines.append({
+                    "id": f"t{len(lines) + 1:02d}",
+                    "src_id": effect["id"],
+                    "panel": panel_labels.get(effect["panel_id"]),
+                    "speaker": SFX_SPEAKER,
+                    "ja": effect["ja"],
+                })
 
         used_panels = {line["panel"] for line in lines}
         records.append({
@@ -641,16 +758,25 @@ def build_llm_pages(pages):
                 if panel_labels[panel["id"]] in used_panels
             },
             "characters": {
-                label: {
-                    key: characters[character_id][key]
-                    for key in ("gender", "emotions")
-                    if characters[character_id].get(key)
-                }
-                for character_id, label in speaker_labels.items()
+                letter: _person_context(genders.get(appearances[letter][0]), appearances[letter][1])
+                for letter in sorted(appearances, key=lambda letter: (len(letter), letter))
             },
             "lines": lines,
         })
     return records
+
+
+def _person_context(gender, appearances):
+    """LLM character entry of one person on one page from the character boxes they speak from."""
+    emotions = sorted({emotion for character in appearances for emotion in character["emotions"]})
+    if len(emotions) > 1:
+        emotions = [emotion for emotion in emotions if emotion != "neutral"]
+    context = {}
+    if gender:
+        context["gender"] = gender
+    if emotions:
+        context["emotions"] = emotions
+    return context
 
 
 def translate_pages(pages, llm_pages):
@@ -669,6 +795,7 @@ def translate_pages(pages, llm_pages):
         if error is not None and getattr(error, "daily_quota", False):
             failed.append(page["page_number"])
             continue
+        started = time.perf_counter()
         try:
             translations, info = translate_record(record)
         except (OSError, TranslationError) as page_error:
@@ -676,10 +803,13 @@ def translate_pages(pages, llm_pages):
             error = page_error
             failed.append(page["page_number"])
             continue
+        if LOG_STAGE_DETAILS:
+            current_app.logger.info("\n".join(manga_log.translation_lines(
+                record, translations, info["format_fail"], time.perf_counter() - started)))
         format_fail += info["format_fail"]
         by_source = {line["src_id"]: translations.get(line["id"], "") for line in record["lines"]}
-        for text in page["texts"]:
-            text["translation"] = by_source.get(text["id"])
+        for item in page["texts"] + page["onomatopoeia"]:
+            item["translation"] = by_source.get(item["id"])
     if error is not None and len(failed) == sum(1 for record in llm_pages if record["lines"]):
         raise error
     return format_fail, failed
@@ -741,22 +871,29 @@ def inpaint_pages(pdf_bytes, pages):
 
     Texts without a translation keep their Japanese original instead of
     becoming blank. Returns one (scale, cleaned grayscale page) per page, or
-    None for pages with nothing to erase, which are kept as they are.
+    None for pages with nothing to erase or draw, which are kept as they are.
+    A page whose only translations are sound effects is still returned so
+    they can be drawn on it (as rendered, if INPAINT_ONOMATOPOEIA is off).
     """
     source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         cleaned = []
         for page, layout in zip(source, pages):
+            started = time.perf_counter()
             items = [text for text in layout["texts"] if text["translation"]]
+            captions = [effect for effect in layout["onomatopoeia"] if effect["translation"]]
             if INPAINT_ONOMATOPOEIA:
-                items += layout["onomatopoeia"]
-            if not items or page.rect.height <= 0:
+                items += captions
+            if not (items or captions) or page.rect.height <= 0:
                 cleaned.append(None)
+                if LOG_STAGE_DETAILS:
+                    current_app.logger.info("Inpainting page %s: nothing to erase, page kept as it is.",
+                                            layout["page_number"])
                 continue
             scale = INPAINT_RENDER_HEIGHT / page.rect.height
             gray = _render_gray(page, scale)
             strokes = np.zeros(gray.shape, bool)
-            boxes = []
+            boxes, by_stroke, by_box = [], [], []
             for item in items:
                 box = _erase_box(item, scale)
                 typography = item.get("typography")
@@ -766,10 +903,21 @@ def inpaint_pages(pdf_bytes, pages):
                 glyphs = _stroke_mask(gray, box, text_box, typography)
                 if glyphs is None:
                     boxes.append(box)
+                    by_box.append(item["id"])
                 else:
                     strokes |= glyphs
+                    by_stroke.append(item["id"])
             mask = boxes_to_mask(gray.shape[:2], boxes, polygons=None) | strokes
-            cleaned.append((scale, inpaint_page(get_inpainter(), gray, mask)))
+            cleaned.append((scale, inpaint_page(get_inpainter(), gray, mask) if mask.any() else gray))
+            if LOG_STAGE_DETAILS:
+                kept = [text["id"] for text in layout["texts"] if not text["translation"]]
+                current_app.logger.info(
+                    "Inpainting page %s: erased %s items, mask %.2f%% of %sx%s px (%.1f s).\n"
+                    "    stroke by stroke: %s\n    whole box:        %s\n    kept (untranslated): %s",
+                    layout["page_number"], len(items), 100 * mask.mean(), gray.shape[1], gray.shape[0],
+                    time.perf_counter() - started,
+                    " ".join(by_stroke) or "-", " ".join(by_box) or "-", " ".join(kept) or "-",
+                )
         return cleaned
     finally:
         source.close()
@@ -800,9 +948,18 @@ def typeset_pages(cleaned, pages):
                 "text": text["translation"],
                 "typography": typography,
             })
+        for effect in layout["onomatopoeia"]:
+            if effect["translation"]:
+                items.append({
+                    "id": effect["id"],
+                    "bbox": [value * scale for value in effect["bbox"]],
+                    "text": effect["translation"],
+                    "typography": None,
+                    "kind": "sfx",
+                })
         image, page_report = typeset_page(Image.fromarray(gray), items)
         results.append((scale, np.array(image)))
-        report.extend(page_report)
+        report.extend({**item, "page": layout["page_number"]} for item in page_report)
     return results, report
 
 
@@ -856,6 +1013,11 @@ def draw_speaker_links(pdf_bytes, pages):
         return document.tobytes(garbage=3, deflate=True)
     finally:
         document.close()
+
+
+def log_stage(lines):
+    """Log a stage summary from manga_log; with LOG_STAGE_DETAILS also its per-page details."""
+    current_app.logger.info("\n".join(lines) if LOG_STAGE_DETAILS else lines[0])
 
 
 @manga_bp.route('/translate', methods=['POST'])
@@ -931,32 +1093,38 @@ def translate():
         finally:
             combined_document.close()
 
+    pipeline_started = time.perf_counter()
+
     # YOLO DETECTION
+    started = time.perf_counter()
     try:
         detections = detect_manga_pages(pdf_bytes)
     except FileNotFoundError:
         current_app.logger.exception("YOLO model file is missing.")
         return jsonify({"error": "The detection model is not available on the server."}), 500
-    current_app.logger.info(
-        "YOLO found %s boxes on %s pages.",
-        sum(len(page_boxes) for page_boxes in detections),
-        len(detections),
-    )
+    log_stage(manga_log.detection_lines(detections, time.perf_counter() - started))
 
     # READING ORDER
+    started = time.perf_counter()
     pages = build_page_layouts(pdf_bytes, detections)
+    log_stage(manga_log.layout_lines(pages, time.perf_counter() - started))
 
     # OCR (fine-tuned manga-ocr, ONNX INT8)
+    started = time.perf_counter()
     try:
         read_page_texts(pdf_bytes, pages)
     except FileNotFoundError:
         current_app.logger.exception("OCR model files are missing.")
         return jsonify({"error": "The OCR model is not available on the server."}), 500
+    log_stage(manga_log.ocr_lines(pages, time.perf_counter() - started))
 
     # TYPOGRAPHY ANALYSIS (Canny + OpenCV on the original Japanese text)
+    started = time.perf_counter()
     analyze_page_typography(pdf_bytes, pages)
+    log_stage(manga_log.typography_lines(pages, time.perf_counter() - started))
 
     # SPEAKER-TO-TEXT (GATv2)
+    started = time.perf_counter()
     try:
         attribute_speakers(pdf_bytes, pages)
     except FileNotFoundError:
@@ -964,27 +1132,34 @@ def translate():
         return jsonify({
             "error": "The speaker attribution model is not available on the server."
         }), 500
-    current_app.logger.info(
-        "GATv2 assigned speakers to %s of %s texts.",
-        sum(1 for page in pages for text in page["texts"] if text["speaker"]),
-        sum(len(page["texts"]) for page in pages),
-    )
+    log_stage(manga_log.speaker_lines(pages, time.perf_counter() - started, SPEAKER_THRESHOLD))
+
+    # CHARACTER IDENTITY (MobileNetV4 + clustering): one person id across panels and pages,
+    # so the LLM sees one speaker letter per person. Optional: without the model every
+    # character box stays its own person, as before.
+    started = time.perf_counter()
+    try:
+        identify_characters(pdf_bytes, pages)
+    except FileNotFoundError:
+        current_app.logger.warning("Identity model is missing; every character box is treated as its own person.")
+    log_stage(manga_log.identity_lines(pages, time.perf_counter() - started))
 
     # VISUAL CONTEXT (WD tagger on panels, and on the face and body of every speaker)
+    started = time.perf_counter()
     try:
         tag_page_panels(pdf_bytes, pages)
         describe_page_characters(pdf_bytes, pages)
     except FileNotFoundError:
         current_app.logger.exception("Tagger model file is missing.")
         return jsonify({"error": "The tagger model is not available on the server."}), 500
+    log_stage(manga_log.tagger_lines(pages, time.perf_counter() - started))
 
     # Next stages read and extend `pages` (structure: build_page_layout).
-    # TODO: IDENTITY -> stable speaker letters across pages
-
     # All stage results combined into one record per page for the LLM.
     llm_pages = build_llm_pages(pages)
 
-    # TRANSLATION (Qwen3.5)
+    # TRANSLATION (Qwen3.5); with LOG_STAGE_DETAILS every page's JSON is logged as it finishes
+    started = time.perf_counter()
     try:
         format_fail, untranslated_pages = translate_pages(pages, llm_pages)
     except (OSError, TranslationError) as error:
@@ -996,30 +1171,37 @@ def translate():
         )
         return jsonify({"error": message}), 503 if getattr(error, "daily_quota", False) else 500
     current_app.logger.info(
-        "Translated %s lines; %s needed the per-line fallback; pages left untranslated: %s.",
+        "Translated %s lines; %s needed the per-line fallback; pages left untranslated: %s (%.1f s).",
         sum(len(record["lines"]) for record in llm_pages),
         format_fail,
         untranslated_pages or "none",
+        time.perf_counter() - started,
     )
 
     if request.args.get("format") == "json":
+        current_app.logger.info("Pipeline finished in %.1f s (JSON output).", time.perf_counter() - pipeline_started)
         return jsonify({"pages": pages, "llm_pages": llm_pages, "untranslated_pages": untranslated_pages})
 
     # INPAINTING (LaMa): the rest of the pipeline continues on the cleaned pages
+    started = time.perf_counter()
     try:
         cleaned = inpaint_pages(pdf_bytes, pages)
     except FileNotFoundError:
         current_app.logger.exception("LaMa inpainting model is missing.")
         return jsonify({"error": "The inpainting model is not available on the server."}), 500
+    current_app.logger.info(
+        "Inpainting cleaned %s of %s pages (%.1f s).",
+        sum(1 for entry in cleaned if entry is not None),
+        len(cleaned),
+        time.perf_counter() - started,
+    )
 
     # TEXT RENDERING & AUTOMATED TYPESETTING
+    started = time.perf_counter()
     rendered, typeset_report = typeset_pages(cleaned, pages)
-    current_app.logger.info(
-        "Typeset %s texts; %s fit inside their area.",
-        len(typeset_report),
-        sum(1 for item in typeset_report if item["fits"]),
-    )
+    log_stage(manga_log.typeset_lines(pages, typeset_report, time.perf_counter() - started))
     pdf_bytes = pages_to_pdf(pdf_bytes, rendered)
+    current_app.logger.info("Pipeline finished in %.1f s.", time.perf_counter() - pipeline_started)
 
     if DRAW_DETECTIONS:
         pdf_bytes = draw_detections(pdf_bytes, detections)

@@ -56,6 +56,20 @@ STYLE_TAGS = {
 
 LEVELS = ["line", "page", "speaker", "full"]
 
+# Speaker of a sound-effect line; the prompt then asks for an Indonesian
+# onomatopoeia instead of a sentence.
+SFX_SPEAKER = "SFX"
+# Without examples the model turned mimetic words (gitaigo, a state or a
+# movement) into sounds; the examples are not from the test pages.
+SFX_INSTRUCTION = ("Baris dengan penanda SFX adalah efek suara yang digambar di halaman: terjemahkan menjadi "
+                   "satu atau dua kata bahasa Indonesia yang singkat dan ekspresif, bukan kalimat, tanpa tanda "
+                   "bintang atau tanda kutip. Bunyi menjadi tiruan bunyi (ドン → Duar, ガタッ → Brak), sedangkan "
+                   "keadaan atau gerakan menjadi kata keadaan singkat (ドキッ → Deg, ニコッ → Senyum, "
+                   "シーン → Hening).")
+# The model still sometimes marks a sound effect as an action (*Jreng*); the
+# sound effect is drawn as artwork, so such marks are removed.
+_SFX_MARKS_RE = re.compile(r"[*_\"“”'‘’「」『』()\[\]]")
+
 SYSTEM_PROMPT = (
     "Kamu adalah penerjemah manga profesional dari bahasa Jepang ke bahasa Indonesia. "
     "Terjemahkan setiap baris menjadi bahasa Indonesia yang natural dan sesuai karakter: perhatikan siapa "
@@ -151,8 +165,12 @@ def render_user(page, level):
     for ln in page["lines"]:
         if level in ("speaker", "full"):
             out.append(f"[{ln['id']}] (panel {_panel_no(ln.get('panel'))}, {ln.get('speaker') or '?'}) {ln['ja']}")
+        elif ln.get("speaker") == SFX_SPEAKER:
+            out.append(f"[{ln['id']}] ({SFX_SPEAKER}) {ln['ja']}")
         else:
             out.append(f"[{ln['id']}] {ln['ja']}")
+    if any(ln.get("speaker") == SFX_SPEAKER for ln in page["lines"]):
+        out += ["", SFX_INSTRUCTION]
     return "\n".join(out)
 
 
@@ -318,4 +336,7 @@ def translate_record(record, level=LEVEL):
         got, missing = _translate_chunk(sub, level)
         translations.update(got)
         format_fail += missing
+    for line in lines:
+        if line["speaker"] == SFX_SPEAKER and translations.get(line["id"]):
+            translations[line["id"]] = " ".join(_SFX_MARKS_RE.sub("", translations[line["id"]]).split())
     return translations, {"format_fail": format_fail}

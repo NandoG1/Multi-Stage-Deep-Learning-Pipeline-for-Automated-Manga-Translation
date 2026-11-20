@@ -59,6 +59,12 @@ SYMBOLS = {"♪": "~", "♫": "~", "♬": "~", "♥": "~", "♡": "~", "❤": "~
            "「": '"', "」": '"', "『": '"', "』": '"', "・": "·"}
 # Gap kept between two rendered texts, as a fraction of the font size.
 TEXT_GAP = 0.3
+# Sound effects: a caption in a display face (Bangers, SIL OFL) over the
+# original drawing, black with a thick white outline so it reads on any art.
+# Drawn last, and skipped rather than covering dialogue.
+SFX_FONT = FONT_DIR / "Bangers-Regular.ttf"
+SFX_SIZE = 0.6  # of the shorter side of the sound-effect box
+SFX_MAX_SIZE = 56
 
 
 @dataclass
@@ -390,7 +396,9 @@ def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, li
     """Render translations onto a cleaned page.
 
     items: {"id", "bbox": [x0, y0, x1, y1] in image pixels, "text": str,
-            "typography": analyze_text() result in image pixels, or None}.
+            "typography": analyze_text() result in image pixels, or None,
+            "kind": "sfx" for a sound effect (display font, placed last, skipped
+            when dialogue already covers its box), otherwise dialogue}.
     Returns the rendered image (same mode as the input) and a report per item.
     """
     gray = np.array(image.convert("L"))
@@ -401,29 +409,46 @@ def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, li
     jobs = []
     for index, item in enumerate(items):
         typography = item.get("typography")
-        weight = typography["font_weight"] if typography else DEFAULT_WEIGHT
-        font_path = str(FONTS.get(weight, FONTS[DEFAULT_WEIGHT]))
-        text = renderable(item["text"].upper() if UPPERCASE else item["text"], font_path)
+        sfx = item.get("kind") == "sfx"
+        if sfx:
+            weight, font_path = "display", str(SFX_FONT)
+            text = renderable(item["text"].upper(), font_path)
+        else:
+            weight = typography["font_weight"] if typography else DEFAULT_WEIGHT
+            font_path = str(FONTS.get(weight, FONTS[DEFAULT_WEIGHT]))
+            text = renderable(item["text"].upper() if UPPERCASE else item["text"], font_path)
         if not text:
             continue
-        light = typography is None or typography["background"] >= 128
+        light = not sfx and (typography is None or typography["background"] >= 128)
         region = balloon_region(gray, item["bbox"], light=light)
-        jobs.append((index, item, typography, weight, font_path, text, region))
-    # balloons first: their area is the most certain, other texts give way to them
-    jobs.sort(key=lambda job: (not job[6].is_balloon, job[0]))
+        jobs.append((index, item, typography, weight, font_path, text, region, sfx))
+    # balloons first: their area is the most certain, other texts give way to
+    # them, and sound effects give way to all dialogue
+    jobs.sort(key=lambda job: (job[7], not job[6].is_balloon, job[0]))
 
     reports = {}
-    for index, item, typography, weight, font_path, text, region in jobs:
+    for index, item, typography, weight, font_path, text, region, sfx in jobs:
         max_size = MAX_SIZE
-        if typography:
+        if sfx:
+            x0, y0, x1, y1 = item["bbox"]
+            max_size = int(np.clip(round(SFX_SIZE * min(x1 - x0, y1 - y0)), MIN_SIZE, SFX_MAX_SIZE))
+        elif typography:
             max_size = int(np.clip(round(typography["font_size"] * SIZE_FROM_JAPANESE), MIN_SIZE, MAX_SIZE))
         h, w = region.mask.shape
         free = region.mask & ~occupied[region.y0:region.y0 + h, region.x0:region.x0 + w]
         if free.sum() >= 0.3 * region.mask.sum():
             region = Region(free, region.x0, region.y0, region.is_balloon, region.background)
+        elif sfx:
+            reports[index] = {"id": item.get("id"), "kind": "sfx", "skipped": "covers dialogue"}
+            continue
 
-        layout = fit_text(text, region, font_path, MIN_SIZE, max_size)
-        fill, outline_width, outline = _style(region, typography, layout.font_size)
+        # a sound effect is one drawn word: smaller rather than "TER-LONJAK"
+        layout = fit_text(text, region, font_path, MIN_SIZE, max_size, hyphenate=HYPHENATE and not sfx)
+        if sfx:
+            fill, outline = (255, 0) if region.background < DARK_BACKGROUND else (0, 255)
+            outline_width = max(2, layout.font_size // 5)
+        else:
+            fill, outline_width, outline = _style(region, typography, layout.font_size)
         if out.mode != "L":
             fill, outline = (fill,) * 3, (outline,) * 3
         font = _font(font_path, layout.font_size)
@@ -433,7 +458,8 @@ def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, li
                       stroke_width=outline_width, stroke_fill=outline)
             left, top, right, bottom = draw.textbbox((cx, y), line, font=font, anchor="ma", stroke_width=outline_width)
             occupied[max(0, top - gap):bottom + gap, max(0, left - gap):right + gap] = True
-        reports[index] = {"id": item.get("id"), "font_size": layout.font_size, "max_size": max_size,
+        reports[index] = {"id": item.get("id"), "kind": "sfx" if sfx else "text",
+                          "font_size": layout.font_size, "max_size": max_size,
                           "font_weight": weight, "fits": layout.fits, "lines": len(layout.lines),
                           "in_balloon": region.is_balloon, "fill": fill if isinstance(fill, int) else fill[0]}
     return out, [reports[index] for index in sorted(reports)]

@@ -66,6 +66,21 @@ def preprocess(image):
     return x.transpose(2, 0, 1)
 
 
+_SOUND_EFFECT = re.compile(r"^[ぁ-ゖァ-ヺー〜～~ー!?！？.．・…っッ゛゜]+$")
+_SOUND_EFFECT_MARKS = re.compile(r"[!?！？.．・…~〜～ー]")
+
+
+def plausible_sound_effect(text):
+    """True for a short kana reading, as hand-drawn sound effects are.
+
+    The model was trained on dialogue, so on a sound effect it sometimes
+    reads nearby dialogue or invents a sentence (kanji, long text).
+    """
+    text = "".join(unicodedata.normalize("NFKC", text).split())
+    core = _SOUND_EFFECT_MARKS.sub("", text)
+    return bool(core) and len(core) <= 6 and bool(_SOUND_EFFECT.match(text))
+
+
 def postprocess(text):
     """Same display form as manga-ocr: NFKC, no spaces, uniform dots, full-width ASCII."""
     text = unicodedata.normalize("NFKC", text)
@@ -110,7 +125,9 @@ def _beam_search(model, hidden):
         for rank, (score, tokens) in enumerate(candidates[:2 * NUM_BEAMS]):
             if tokens[-1] == model["eos_id"]:
                 if rank < NUM_BEAMS:
-                    finished.append((score / max(len(tokens) - 2, 1) ** LENGTH_PENALTY, tokens[:-1]))
+                    # generated tokens = everything after the start token, the end token included
+                    generated = len(tokens) - 1
+                    finished.append((score / max(generated - 1, 1) ** LENGTH_PENALTY, tokens[:-1], score, generated))
             else:
                 beams.append((tokens, score))
             if len(beams) == NUM_BEAMS:
@@ -118,8 +135,11 @@ def _beam_search(model, hidden):
         if len(finished) >= NUM_BEAMS:
             break
     else:
-        finished += [(score / max(len(tokens) - 1, 1) ** LENGTH_PENALTY, tokens) for tokens, score in beams]
-    return max(finished, key=lambda hypothesis: hypothesis[0])[1]
+        finished += [(score / max(len(tokens) - 1, 1) ** LENGTH_PENALTY, tokens, score, len(tokens) - 1)
+                     for tokens, score in beams]
+    _, tokens, score, generated = max(finished, key=lambda hypothesis: hypothesis[0])
+    # mean probability per generated token: low for guesses such as dialogue read into a sound effect
+    return tokens, float(np.exp(score / max(generated, 1)))
 
 
 def _decode(model, tokens):
@@ -127,18 +147,24 @@ def _decode(model, tokens):
     return "".join(piece.removeprefix("##") for piece in pieces if piece not in SPECIAL_TOKENS)
 
 
-def read_texts(images, batch_size=BATCH_SIZE):
-    """Japanese text of each tightly cropped text region."""
+def read_texts(images, batch_size=BATCH_SIZE, with_confidence=False):
+    """Japanese text of each tightly cropped text region.
+
+    With `with_confidence`, (text, confidence) pairs, the confidence being the
+    mean probability per generated token (0-1).
+    """
     if not images:
         return []
     model = load_model()
-    texts = []
+    results = []
     for start in range(0, len(images), batch_size):
         pixels = np.stack([preprocess(image) for image in images[start:start + batch_size]])
         hidden = model["encoder"].run(None, {"pixel_values": pixels})[0]
         for row in hidden:
-            texts.append(postprocess(_decode(model, _beam_search(model, row[None]))))
-    return texts
+            tokens, confidence = _beam_search(model, row[None])
+            text = postprocess(_decode(model, tokens))
+            results.append((text, confidence) if with_confidence else text)
+    return results
 
 
 def crop_texts(page_image, boxes, pad=CROP_PAD):
@@ -152,11 +178,12 @@ def crop_texts(page_image, boxes, pad=CROP_PAD):
     return crops
 
 
-def read_page(page_image, boxes, pad=CROP_PAD, batch_size=BATCH_SIZE):
-    """One text per box, in the same order; "" for empty or degenerate boxes."""
+def read_page(page_image, boxes, pad=CROP_PAD, batch_size=BATCH_SIZE, with_confidence=False):
+    """One text (or (text, confidence)) per box, in the same order; "" for empty or degenerate boxes."""
     crops = crop_texts(page_image, boxes, pad)
     valid = [index for index, crop in enumerate(crops) if crop is not None]
-    result = ["" for _ in boxes]
-    for index, text in zip(valid, read_texts([crops[index] for index in valid], batch_size)):
+    result = [("", 0.0) if with_confidence else "" for _ in boxes]
+    read = read_texts([crops[index] for index in valid], batch_size, with_confidence)
+    for index, text in zip(valid, read):
         result[index] = text
     return result

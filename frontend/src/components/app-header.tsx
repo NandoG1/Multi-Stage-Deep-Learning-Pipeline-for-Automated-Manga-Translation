@@ -34,6 +34,49 @@ function LanguageSwitch({ label }: { label: string }) {
   );
 }
 
+/** Light and dark side by side, built like the language switch next to it. */
+function ThemeSwitch({
+  label,
+  isDark,
+  onToggle,
+}: {
+  label: string;
+  isDark: boolean;
+  onToggle: () => void;
+}) {
+  const text = useCopy().nav;
+  const value = isDark ? "dark" : "light";
+  return (
+    <Tabs
+      value={value}
+      onValueChange={(next) => {
+        if (next !== value) onToggle();
+      }}
+      variant="pill"
+      className="shrink-0"
+    >
+      <TabsList wrapperClassName="w-auto" aria-label={label}>
+        <TabsTrigger
+          value="light"
+          className="h-[34px] px-3 py-0"
+          aria-label={text.themeLight}
+          title={text.themeLight}
+        >
+          <Sun className="size-4" />
+        </TabsTrigger>
+        <TabsTrigger
+          value="dark"
+          className="h-[34px] px-3 py-0"
+          aria-label={text.themeDark}
+          title={text.themeDark}
+        >
+          <Moon className="size-4" />
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+}
+
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
@@ -126,7 +169,7 @@ export function AppHeader() {
           <ThemeToggle
             variant="rectangle"
             start="bottom-up"
-            className={ICON_BUTTON}
+            className={cn(ICON_BUTTON, "border border-foreground")}
             iconClassName="size-[18px]"
           />
 
@@ -171,11 +214,11 @@ export function AppHeader() {
               </MorphPopover>
             ) : null
           ) : (
-            <div className="flex items-center gap-1">
-              <Button asChild variant="ghost">
+            <div className="flex items-center gap-2">
+              <Button asChild variant="outline">
                 <Link href="/login">{text.logIn}</Link>
               </Button>
-              <Button asChild>
+              <Button asChild className="border-foreground">
                 <Link href="/register">{text.signUp}</Link>
               </Button>
             </div>
@@ -229,20 +272,14 @@ export function AppHeader() {
               <LanguageSwitch label={text.language} />
             </div>
 
-            <button
-              type="button"
-              onClick={theme.toggle}
-              className="flex h-14 items-center justify-between border-b border-border px-5 text-left text-sm font-semibold outline-none transition-colors hover:bg-muted focus-visible:bg-muted"
-            >
-              <span>
-                {theme.mounted && theme.isDark ? text.switchToLight : text.switchToDark}
-              </span>
-              {theme.mounted && theme.isDark ? (
-                <Sun className="size-[18px]" />
-              ) : (
-                <Moon className="size-[18px]" />
-              )}
-            </button>
+            <div className="flex h-14 items-center justify-between border-b border-border px-5">
+              <span className="text-sm font-semibold">{text.appearance}</span>
+              <ThemeSwitch
+                label={text.appearance}
+                isDark={theme.isDark}
+                onToggle={theme.toggle}
+              />
+            </div>
 
             <div className="mt-auto flex flex-col gap-2 border-t-2 border-foreground p-5">
               {session ? (
@@ -260,7 +297,7 @@ export function AppHeader() {
                   <Button asChild variant="outline" size="lg">
                     <Link href="/login" onClick={() => setMobileMenuOpen(false)}>{text.logIn}</Link>
                   </Button>
-                  <Button asChild size="lg">
+                  <Button asChild size="lg" className="border-foreground">
                     <Link href="/register" onClick={() => setMobileMenuOpen(false)}>{text.signUp}</Link>
                   </Button>
                 </>

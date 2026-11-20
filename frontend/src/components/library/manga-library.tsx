@@ -109,6 +109,12 @@ const STATUS_STYLES: Record<MangaStatus, string> = {
   "Dropped": "bg-rose-200 text-rose-950 dark:bg-rose-700 dark:text-white",
 };
 
+/**
+ * One width for every status tag in the list views, wide enough for the
+ * longest label in either language, so the tags line up down the column.
+ */
+const STATUS_TAG_WIDTH = "w-36 max-w-full justify-between";
+
 const MENU_ITEM =
   "flex min-h-10 w-full items-center gap-2 px-3 text-left text-sm font-medium outline-none transition-colors hover:bg-foreground hover:text-background focus-visible:bg-foreground focus-visible:text-background";
 
@@ -401,6 +407,7 @@ function MangaList({
                 ariaLabel={labels.statusFor(manga.title)}
                 onChange={(next) => onStatusChange(manga, next)}
                 rootClassName="mt-2 min-w-0 max-w-full"
+                className={STATUS_TAG_WIDTH}
               />
             </div>
             <div className="flex shrink-0 flex-col items-center gap-1">
@@ -723,7 +730,8 @@ export function MangaLibrary({
     {
       key: "status",
       header: text.status,
-      width: "156px",
+      // 144px tag + the cell's 32px of padding.
+      width: "176px",
       cell: (manga) => (
         <Isolate>
           <StatusPicker
@@ -731,6 +739,7 @@ export function MangaLibrary({
             labels={statusLabels}
             ariaLabel={text.statusFor(manga.title)}
             onChange={(next) => void updateStatus(manga, next)}
+            className={STATUS_TAG_WIDTH}
           />
         </Isolate>
       ),
