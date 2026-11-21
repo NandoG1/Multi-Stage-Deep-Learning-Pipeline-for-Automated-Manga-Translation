@@ -36,10 +36,22 @@ API_MAX_TOKENS = int(os.getenv("LLM_API_MAX_TOKENS", "8192"))
 # Optional; unset keeps the provider default (Gemini 3 recommends its default temperature).
 API_TEMPERATURE = os.getenv("LLM_API_TEMPERATURE")
 API_REASONING_EFFORT = os.getenv("LLM_API_REASONING_EFFORT")
+# Optional JSON merged into every request body, for a self-hosted Qwen behind vLLM:
+# {"chat_template_kwargs": {"enable_thinking": false}, "temperature": 0, "repetition_penalty": 1.05}
+# (no thinking, and the greedy decoding the fine-tuned models were evaluated with).
+API_EXTRA_BODY = json.loads(os.getenv("LLM_API_EXTRA_BODY") or "{}")
+# With LLM_API_TOKEN_BUDGET=1 an API call gets the same output budget as the local model
+# (64 + 48 tokens per line) instead of LLM_API_MAX_TOKENS, so a looping answer ends early.
+# Leave it off for thinking models (Gemini), whose reasoning counts against the limit.
+API_TOKEN_BUDGET = os.getenv("LLM_API_TOKEN_BUDGET") == "1"
 API_TIMEOUT = 180
 
 MODEL_NAME = os.getenv("LLM_MODEL", "Qwen/Qwen3.5-2B")
+# LoRA adapter fine-tuned on teacher translations (bab4_hasil/llm), e.g.
+# LLM_ADAPTER=models/qwen35_2b_manga_lora; a relative path is taken from the backend folder.
 ADAPTER_PATH = os.getenv("LLM_ADAPTER") or None
+if ADAPTER_PATH and not os.path.isabs(ADAPTER_PATH):
+    ADAPTER_PATH = os.path.join(os.path.dirname(__file__), "..", "..", ADAPTER_PATH)
 LEVEL = os.getenv("LLM_LEVEL", "full")
 MAX_LINES_PER_CALL = 30
 # 4-bit NF4 weights on CUDA (needs bitsandbytes), as planned for the 4 GB GPU.
@@ -100,6 +112,11 @@ EMOTION_ID = {"anger": "marah", "disgust": "jijik", "fear": "takut", "joy": "sen
 GENDER_ID = {"female": "perempuan", "male": "laki-laki"}
 
 _LINE_RE = re.compile(r"^\s*\[([A-Za-z0-9_]+)\]\s?(.*)$")
+# A page-level answer line is re-translated on its own when it still contains kana or kanji
+# (the base model sometimes copies the Japanese back) or is much longer than its source
+# (a small model can loop on one token: "Chochocho..." for ちょちょっ).
+_JAPANESE_RE = re.compile(r"[぀-ヿ㐀-鿿]")
+RUNAWAY_FACTOR, RUNAWAY_SLACK = 6, 40
 _ECHO_RE = re.compile(r"^([(\[](?i:panel)[^)\]]*[)\]]\s*|[A-Z]{1,2}\s*[:：]\s+)")
 
 _model = None
@@ -238,15 +255,16 @@ def load_model():
         return _model
 
 
-def _api_chat(msgs):
+def _api_chat(msgs, max_tokens=None):
     """One chat completion from the OpenAI-compatible API, retrying rate limits and server errors."""
     if not API_MODEL or not API_KEY:
         raise TranslationError("Set LLM_API_MODEL and LLM_API_KEY to use LLM_API_BASE_URL.")
-    body = {"model": API_MODEL, "messages": msgs, "max_tokens": API_MAX_TOKENS}
+    body = {"model": API_MODEL, "messages": msgs, "max_tokens": min(API_MAX_TOKENS, max_tokens or API_MAX_TOKENS)}
     if API_TEMPERATURE:
         body["temperature"] = float(API_TEMPERATURE)
     if API_REASONING_EFFORT:
         body["reasoning_effort"] = API_REASONING_EFFORT
+    body.update(API_EXTRA_BODY)
     request = urllib.request.Request(
         API_BASE_URL.rstrip("/") + "/chat/completions",
         data=json.dumps(body).encode(),
@@ -269,13 +287,24 @@ def _api_chat(msgs):
                 time.sleep(5 * (attempt + 1))
                 continue
             raise TranslationError(f"LLM API is unreachable: {error.reason}") from error
+        except TimeoutError as error:
+            # a self-hosted endpoint (vLLM) occasionally stalled for over API_TIMEOUT; the
+            # same request answered normally when sent again (3 of ~200 test requests)
+            if attempt < 1:
+                continue
+            raise TranslationError(f"LLM API timed out after {API_TIMEOUT} s") from error
     return ""
+
+
+def uses_local_model():
+    """True when translations come from the local Qwen model rather than an API."""
+    return not API_BASE_URL
 
 
 @torch.inference_mode()
 def chat(msgs, max_new_tokens):
     if API_BASE_URL:
-        return _api_chat(msgs)
+        return _api_chat(msgs, max_new_tokens if API_TOKEN_BUDGET else None)
     model = load_model()
     tokenizer, net = model["tokenizer"], model["net"]
     prompt = tokenizer.apply_chat_template(
@@ -302,13 +331,19 @@ def _translate_line(page):
     return first.split("]", 1)[-1].strip() if first.startswith("[") else first
 
 
+def unusable(translation, ja):
+    """True for an answer to re-translate on its own: empty, Japanese left in it, or runaway text."""
+    return (not translation or bool(_JAPANESE_RE.search(translation))
+            or len(translation) > RUNAWAY_FACTOR * len(ja) + RUNAWAY_SLACK)
+
+
 def _translate_chunk(page, level):
     ids = [line["id"] for line in page["lines"]]
     if level == "line":
         return {sub["lines"][0]["id"]: _translate_line(sub) for sub in single_line_pages(page)}, 0
     text = chat(messages(page, level), max_new_tokens=min(2048, 64 + 48 * len(ids)))
     got = parse_output(text, ids)
-    missing = [i for i in ids if not got.get(i)]
+    missing = [line["id"] for line in page["lines"] if unusable(got.get(line["id"]), line["ja"])]
     for sub in single_line_pages(page):
         if sub["lines"][0]["id"] in missing:
             got[sub["lines"][0]["id"]] = _translate_line(sub)
@@ -319,7 +354,8 @@ def translate_record(record, level=LEVEL):
     """Translate one page record.
 
     Returns ({line id: Indonesian text}, {"format_fail": n}); format_fail counts
-    lines the page-level answer skipped and that were re-translated one by one.
+    lines the page-level answer skipped or left unusable (Japanese left, runaway
+    length) and that were re-translated one by one.
     """
     lines = record["lines"]
     translations, format_fail = {}, 0

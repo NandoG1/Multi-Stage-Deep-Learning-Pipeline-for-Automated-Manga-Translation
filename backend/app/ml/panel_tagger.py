@@ -39,8 +39,14 @@ def load_model():
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             net = timm.create_model(f"hf-hub:{BASE_MODEL}", pretrained=False, num_classes=len(tags))
             net.load_state_dict(load_file(MODEL_PATH))
+            net = net.to(device).eval()
+            if device.type == "cuda":
+                # the weights are stored in fp16 and inference runs under fp16 autocast;
+                # fp16 weights take 0.6 instead of 1.2 GB (probabilities change by <= 0.0035,
+                # same top-20 tags on 18 test crops), which leaves room for the local LLM
+                net = net.half()
             _model = {
-                "net": net.to(device).eval(),
+                "net": net,
                 "device": device,
                 "tags": [tag.replace("_", " ") for tag in tags],
                 "mean": np.array(json.loads(meta.get("mean", "[0.5, 0.5, 0.5]")), np.float32),
@@ -86,6 +92,8 @@ def predict_probs(images, batch_size=BATCH_SIZE):
     net, device = model["net"], model["device"]
     chunks = []
     with _infer_lock, torch.inference_mode():
+        if next(net.parameters()).device != device:  # moved to the CPU by offload()
+            net.to(device)
         for start in range(0, len(images), batch_size):
             batch = np.stack([preprocess(image, model) for image in images[start:start + batch_size]])
             x = torch.from_numpy(batch).to(device)
@@ -95,6 +103,20 @@ def predict_probs(images, batch_size=BATCH_SIZE):
                 torch.cuda.empty_cache()
                 chunks.extend(_forward(net, x[index:index + 1], device) for index in range(len(x)))
     return np.concatenate(chunks)
+
+
+def offload():
+    """Move the tagger to the CPU until predict_probs needs it again.
+
+    On the 4 GB GPU every model of the pipeline plus the local translation LLM
+    came to just over the card, and Windows then spills VRAM to system memory,
+    which made translation several times slower; the tagger is not needed again
+    in a request once the LLM runs.
+    """
+    with _infer_lock:
+        if _model is not None and _model["device"].type == "cuda":
+            _model["net"].to("cpu")
+            torch.cuda.empty_cache()
 
 
 def tag_panels(images, top_k=TOP_K, min_conf=MIN_CONF, batch_size=BATCH_SIZE):

@@ -1,4 +1,8 @@
-"""Manga OCR with the fine-tuned INT8 ONNX export from kha-white-mangaocr-quantize.ipynb."""
+"""Manga OCR with a fine-tuned manga-ocr, exported to INT8 ONNX (dialogue and sound effects).
+
+The earlier dialogue-only export of kha-white-mangaocr-quantize.ipynb is kept
+as models/*_quantized_old.onnx.
+"""
 import os
 import re
 import unicodedata
@@ -73,8 +77,8 @@ _SOUND_EFFECT_MARKS = re.compile(r"[!?！？.．・…~〜～ー]")
 def plausible_sound_effect(text):
     """True for a short kana reading, as hand-drawn sound effects are.
 
-    The model was trained on dialogue, so on a sound effect it sometimes
-    reads nearby dialogue or invents a sentence (kanji, long text).
+    On a sound effect it misreads, the model sometimes reads nearby dialogue
+    or invents a sentence (kanji, long text).
     """
     text = "".join(unicodedata.normalize("NFKC", text).split())
     core = _SOUND_EFFECT_MARKS.sub("", text)

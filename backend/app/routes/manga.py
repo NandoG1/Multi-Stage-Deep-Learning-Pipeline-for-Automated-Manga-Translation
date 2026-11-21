@@ -11,14 +11,15 @@ from PIL import Image
 from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.core import db
+from app.ml import balloon_segmenter
 from app.ml.character_context import describe_characters
 from app.ml.character_identity import assign_identities, face_crop, head_crop
 from app.ml.gatv2 import predict_speakers
 from app.ml.inpainting_inference import boxes_to_mask, get_inpainter, inpaint_page
 from app.ml.manga_ocr import plausible_sound_effect, read_page
 from app.ml.object_detection import BATCH_SIZE as DETECTION_BATCH_SIZE, detect
-from app.ml.panel_tagger import tag_page
-from app.ml.translator import SFX_SPEAKER, TranslationError, translate_record
+from app.ml.panel_tagger import offload as offload_tagger, tag_page
+from app.ml.translator import SFX_SPEAKER, TranslationError, translate_record, uses_local_model
 from app.ml.typesetter import typeset_page
 from app.ml.typography import analyze_text, harmonize_page
 from app.models import Manga, MangaStatus
@@ -70,6 +71,10 @@ OCR_RENDER_HEIGHT = 1170
 
 # LaMa was fine-tuned on Manga109 pages, so pages are cleaned at that height.
 INPAINT_RENDER_HEIGHT = 1170
+# Typesetting uses the balloon masks of a segmentation model (app/ml/balloon_segmenter.py,
+# YOLO26s-seg on the original page at the inpainting scale) as the area of each dialogue text;
+# without it (or without the model files) the balloon is searched by flood fill on the cleaned page.
+SEGMENT_BALLOONS = True
 # Only translated sound effects are erased and replaced by their caption: a
 # caption drawn over the untouched original left fragments of it around the
 # caption. Untranslated ones stay as drawn (erasing every SFX left smeared
@@ -77,11 +82,10 @@ INPAINT_RENDER_HEIGHT = 1170
 INPAINT_ONOMATOPOEIA = True
 
 # Sound effects (onomatopoeia) are translated and typeset in a display font.
-# The OCR was trained on dialogue: on Manga109 sound effects (COO annotations)
-# it reads about half nearly right, so only short kana readings with a
-# confidence of at least SFX_MIN_CONFIDENCE are translated (87-91% nearly
-# right on two samples of 250, about 45% of them kept); the others stay in
-# Japanese.
+# Only short kana readings with a confidence of at least SFX_MIN_CONFIDENCE
+# are translated; the others stay in Japanese. With the current OCR model, on
+# 500 Manga109 sound effects (COO annotations) 88% of the readings pass and 95%
+# of those are right (the earlier dialogue-only model: 44% passed, 72% right).
 TRANSLATE_ONOMATOPOEIA = True
 SFX_OCR_PAD = 0
 SFX_MIN_CONFIDENCE = 0.8
@@ -789,6 +793,9 @@ def translate_pages(pages, llm_pages):
     when no page with text could be translated.
     """
     format_fail, failed, error = 0, [], None
+    if uses_local_model():
+        # the tagger is done for this request; its VRAM goes to the LLM (4 GB card)
+        offload_tagger()
     for page, record in zip(pages, llm_pages):
         if not record["lines"]:
             continue
@@ -923,10 +930,36 @@ def inpaint_pages(pdf_bytes, pages):
         source.close()
 
 
-def typeset_pages(cleaned, pages):
+def segment_page_balloons(pdf_bytes, cleaned):
+    """Balloon masks per cleaned page (at its inpainting scale), from the ORIGINAL page.
+
+    Returns one list of masks per page (None for pages that are not typeset), or None when
+    segmentation is off or the model files are missing (the typesetter then uses flood fill).
+    """
+    if not SEGMENT_BALLOONS or not any(entry is not None for entry in cleaned):
+        return None
+    if not balloon_segmenter.available():
+        current_app.logger.warning("Balloon segmentation model not found in %s; typesetting uses flood fill.",
+                                   balloon_segmenter.MODEL_DIR)
+        return None
+    source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        balloons = []
+        for page, entry in zip(source, cleaned):
+            if entry is None:
+                balloons.append(None)
+                continue
+            balloons.append(balloon_segmenter.segment_balloons(_render_gray(page, entry[0])))
+        return balloons
+    finally:
+        source.close()
+
+
+def typeset_pages(cleaned, pages, balloons=None):
     """Render every translation onto its cleaned page; returns the pages and a report per text."""
     results, report = [], []
-    for entry, layout in zip(cleaned, pages):
+    balloons = balloons or [None] * len(cleaned)
+    for entry, layout, page_balloons in zip(cleaned, pages, balloons):
         if entry is None:
             results.append(None)
             continue
@@ -957,7 +990,7 @@ def typeset_pages(cleaned, pages):
                     "typography": None,
                     "kind": "sfx",
                 })
-        image, page_report = typeset_page(Image.fromarray(gray), items)
+        image, page_report = typeset_page(Image.fromarray(gray), items, balloons=page_balloons)
         results.append((scale, np.array(image)))
         report.extend({**item, "page": layout["page_number"]} for item in page_report)
     return results, report
@@ -1196,9 +1229,17 @@ def translate():
         time.perf_counter() - started,
     )
 
+    # BALLOON SEGMENTATION (YOLO26s-seg): balloon shapes for the typesetter
+    started = time.perf_counter()
+    balloons = segment_page_balloons(pdf_bytes, cleaned)
+    if balloons is not None:
+        current_app.logger.info("Balloon segmentation found %s balloons on %s pages (%.1f s).",
+                                sum(len(masks) for masks in balloons if masks), sum(1 for m in balloons if m is not None),
+                                time.perf_counter() - started)
+
     # TEXT RENDERING & AUTOMATED TYPESETTING
     started = time.perf_counter()
-    rendered, typeset_report = typeset_pages(cleaned, pages)
+    rendered, typeset_report = typeset_pages(cleaned, pages, balloons)
     log_stage(manga_log.typeset_lines(pages, typeset_report, time.perf_counter() - started))
     pdf_bytes = pages_to_pdf(pdf_bytes, rendered)
     current_app.logger.info("Pipeline finished in %.1f s.", time.perf_counter() - pipeline_started)

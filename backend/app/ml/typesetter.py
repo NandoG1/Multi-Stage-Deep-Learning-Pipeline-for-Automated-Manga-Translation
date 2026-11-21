@@ -1,21 +1,34 @@
 """Text rendering and automated typesetting (Bab 3.2.10 / 4.2.8).
 
-Ported from the research repo (typeset/layout.py and typeset/typesetter.py):
-1. balloon_region: on the CLEANED page, the bright component around the text
-   box (flood fill in a window around it) is the balloon interior. If it leaks
-   to the window edge (open balloon or text on artwork) the box itself is used,
-   widened for narrow vertical boxes. The region is eroded by a margin so text
-   does not touch the balloon outline.
-2. fit_text: the LARGEST font size (binary search) at which all text fits. Each
-   line is as wide as the balloon is at that height (oval balloon -> middle
-   lines wider), and words that are too long are hyphenated with Indonesian
-   rules (pyphen, id_ID).
-3. render: draws the lines. Added on top of the research version, the
-   typography analysis of the original text (app/ml/typography.py) chooses the
-   font weight (Comic Neue Regular / Bold), caps the font size at the size of
-   the original characters, and gives the text colour. Outline rules:
-   inside a bright balloon no outline; on artwork or a dark background an
-   outline in the opposite colour so the text stays readable.
+Ported from the research repo (typeset/layout.py and typeset/typesetter.py), then reworked:
+1. Area of each text.
+   - balloon_regions: with balloon masks from the segmentation model
+     (app/ml/balloon_segmenter.py), the balloon covering the text box is its area,
+     holes filled and eroded by SEG_MARGIN. Texts sharing one balloon (Japanese
+     columns detected separately) are joined into one block in reading order,
+     repeated translations dropped.
+   - balloon_region (research version, fallback without a mask): on the CLEANED
+     page, the bright component around the text box (flood fill in a window
+     around it). If it leaks (open balloon or text on artwork) the box itself is
+     used, widened for narrow vertical boxes. Several texts in one such area keep
+     the part nearer to their own box (OWN_CELL).
+2. fit_text: the LARGEST font size (binary search plus a few sizes above) at
+   which all text fits. Each line is as wide as the area is at that height
+   (oval balloon -> middle lines wider), the block is centred for every line
+   count tried (the research version only grew it downwards from the centre, so
+   long texts shrank to fit the lower half of the balloon), the chosen lines are
+   re-broken to fill their widths evenly, and words that are too long are
+   hyphenated with Indonesian rules (pyphen, id_ID).
+3. Size: one dialogue size per page (SIZE_POLICY "page": median of the sizes
+   that fit the page's balloons x PAGE_SIZE_SLACK), so short texts do not blow up
+   and long ones shrink only as far as their balloon needs. The research version
+   capped every text at its original character size x 1.2.
+4. render: draws the lines. The typography analysis of the original text
+   (app/ml/typography.py) chooses the font weight (Comic Neue Regular / Bold)
+   and gives the text colour. Outline rules: inside a bright balloon no
+   outline; on artwork or a dark background an outline in the opposite colour
+   so the text stays readable.
+Evaluation and ablation of these steps: skripsi/bab4_hasil/typeset (README.md).
 """
 from __future__ import annotations
 
@@ -47,9 +60,23 @@ LINE_SPACING = 1.15
 HYPHENATE = True
 # Words shorter than this are never hyphenated, and a hyphenated layout is
 # chosen only if its font size beats the unhyphenated one by more than
-# HYPHEN_PENALTY px per hyphen ("Sawatari" over "Sa-wa-tari").
+# HYPHEN_COST x its size per hyphen (research version: HYPHEN_PENALTY px, used
+# when HYPHEN_COST is None; with larger text that made hyphens too cheap).
+# A word gets at most MAX_WORD_HYPHENS syllable breaks ("Syu-kur-lah" never;
+# a name's own hyphens, "Nari-shima-san", are always allowed).
 MIN_HYPHEN_WORD = 7
 HYPHEN_PENALTY = 3
+HYPHEN_COST = 0.15
+MAX_WORD_HYPHENS = 1
+# skip pyphen breaks between a consonant and the following vowel (Indonesian V-CV syllables)
+SYLLABLE_RULE = True
+# text that does not fit even at MIN_SIZE keeps its words whole (or broken at syllables) instead of
+# cutting them per character
+OVERFLOW_WHOLE_WORDS = True
+# sizes above the binary-search result that are tried as well (fit is not monotonic in the size)
+FIT_PROBE = 3
+# re-break the chosen lines so they fill their widths evenly (no lone word on the last line)
+BALANCE_LINES = True
 UPPERCASE = False
 MIN_CONTRAST = 100
 DARK_BACKGROUND = 110
@@ -65,6 +92,27 @@ TEXT_GAP = 0.3
 SFX_FONT = FONT_DIR / "Bangers-Regular.ttf"
 SFX_SIZE = 0.6  # of the shorter side of the sound-effect box
 SFX_MAX_SIZE = 56
+# Balloon masks from a segmentation model (app/ml/balloon_segmenter.py), when given, replace the
+# flood-fill search for dialogue: the balloon that covers most of a text box is its area, split
+# between the texts when one balloon holds several.
+SEG_MIN_COVER = 0.5   # share of the text box a balloon mask must cover
+# Margin kept from the balloon outline, fraction of the area's shorter side. On the 68 test spreads
+# 0.06 gave 22.8 px mean dialogue size against 20.9 px at 0.10 without more text touching the outline
+# (2.0% vs 1.8% of balloon texts with > 1% of their pixels on dark pixels).
+SEG_MARGIN = 0.06
+# Japanese often splits one balloon into several text columns (separate detections, translated
+# separately). True: their translations are joined in reading order and laid out as one block in
+# the whole balloon; False: the balloon is split between them.
+MERGE_SHARED_BALLOON = True
+# Texts outside a segmented balloon whose areas contain another text's box keep only the part
+# nearer to their own box, so one narration does not take its neighbour's space.
+OWN_CELL = True
+# Font size cap. "japanese" (research version): the original character size x SIZE_FROM_JAPANESE,
+# which leaves short Indonesian text small in big balloons. "page": like a letterer, one dialogue
+# size per page (median of the largest sizes that fit the page's balloons) x PAGE_SIZE_SLACK; a
+# text drawn larger in the original keeps its larger cap.
+SIZE_POLICY = "page"
+PAGE_SIZE_SLACK = 1.2
 
 
 @dataclass
@@ -227,6 +275,151 @@ def balloon_region(gray: np.ndarray, bbox, bright: int = 200, windows: tuple[flo
     return Region(region, wx1, wy1, is_balloon, bg)
 
 
+def _mask_region(gray: np.ndarray, mask: np.ndarray, x0: int, y0: int, margin_frac: float | None = None) -> Region | None:
+    """Region from a balloon mask (local coordinates at x0, y0): holes filled, eroded by the margin."""
+    margin_frac = SEG_MARGIN if margin_frac is None else margin_frac
+    filled = _filled(mask)
+    if not filled.any():
+        return None
+    ys, xs = np.where(filled)
+    m = int(margin_frac * min(xs.max() - xs.min() + 1, ys.max() - ys.min() + 1))
+    region = filled
+    if m > 0:
+        eroded = cv2.erode(filled.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * m + 1, 2 * m + 1)),
+                           borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+        if eroded.sum() > 0.3 * filled.sum():
+            region = eroded
+    h, w = mask.shape
+    background = int(np.median(gray[y0:y0 + h, x0:x0 + w][region]))
+    return Region(region, x0, y0, True, background)
+
+
+def _letters(text: str) -> str:
+    return "".join(char for char in text.lower() if char.isalnum())
+
+
+def join_balloon_texts(texts: list[str]) -> str:
+    """Translations of the columns of one balloon, in reading order, as one text.
+
+    The LLM sees the whole page and often puts the full sentence on the first of two columns
+    that were one sentence, then repeats it (or part of it) on the next; a translation whose
+    letters are already contained in the joined text is dropped, and one that contains the
+    joined text replaces it.
+    """
+    joined = ""
+    for text in texts:
+        text = " ".join(text.split())
+        if not text:
+            continue
+        if not joined:
+            joined = text
+        elif _letters(text) and _letters(text) in _letters(joined):
+            continue
+        elif _letters(joined) in _letters(text):
+            joined = text
+        else:
+            joined = f"{joined} {text}"
+    return joined
+
+
+def _box_distance(bbox, gx: np.ndarray, gy: np.ndarray) -> np.ndarray:
+    """Distance of every pixel (gx, gy grids) to a box (0 inside it)."""
+    x1, y1, x2, y2 = bbox
+    dx = np.maximum(np.maximum(x1 - gx, 0), gx - x2)
+    dy = np.maximum(np.maximum(y1 - gy, 0), gy - y2)
+    return np.hypot(dx, dy)
+
+
+def balloon_owners(shape, items: list[dict], balloons: list[np.ndarray]) -> dict[int, list[int]]:
+    """Balloon index -> the dialogue items (indices, reading order) whose box it covers by SEG_MIN_COVER."""
+    if not balloons:
+        return {}
+    stack = np.stack(balloons)
+    height, width = shape
+    owner = {}
+    for index, item in enumerate(items):
+        if item.get("kind") == "sfx":
+            continue
+        x1, y1, x2, y2 = [int(round(v)) for v in item["bbox"]]
+        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cover = stack[:, y1:y2, x1:x2].reshape(len(stack), -1).mean(axis=1)
+        k = int(np.argmax(cover))
+        if cover[k] >= SEG_MIN_COVER:
+            owner.setdefault(k, []).append(index)
+    return owner
+
+
+def balloon_regions(gray: np.ndarray, items: list[dict], balloons: list[np.ndarray],
+                    merge: bool = False) -> tuple[dict[int, Region], dict[int, list[int]]]:
+    """Region per dialogue item (index) that lies in a segmented balloon (page-size bool masks).
+
+    A balloon holding several texts is split between them (each pixel to the nearest box) or, with
+    `merge`, may be one area for all of them (the caller joins the texts in reading order, as a
+    letterer would). It is merged when the translations repeat each other (one sentence the LLM
+    spread over the columns) or when the joined text fits larger than the smallest of the split
+    texts; two balloons drawn joined (two speakers, one mask) stay split, each text in its lobe.
+    Returns the regions and, for merged balloons, {first item: all items}.
+    """
+    regions, groups = {}, {}
+    for k, members in balloon_owners(gray.shape, items, balloons).items():
+        ys, xs = np.where(balloons[k])
+        bx0, by0, bx1, by1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+        local = balloons[k][by0:by1, bx0:bx1]
+        if len(members) == 1:
+            cells = {members[0]: _mask_region(gray, local, int(bx0), int(by0))}
+        else:
+            gy, gx = np.mgrid[by0:by1, bx0:bx1]
+            nearest = np.argmin(np.stack([_box_distance(items[i]["bbox"], gx, gy) for i in members]), axis=0)
+            cells = {index: _mask_region(gray, local & (nearest == j), int(bx0), int(by0))
+                     for j, index in enumerate(members)}
+            if merge:
+                whole = _mask_region(gray, local, int(bx0), int(by0))
+                if whole is not None and _merge_better(items, members, whole, cells):
+                    cells = {members[0]: whole}
+                    groups[members[0]] = members
+        for index, region in cells.items():
+            if region is not None:
+                regions[index] = region
+    return regions, groups
+
+
+def _item_font(item: dict) -> str:
+    typography = item.get("typography")
+    weight = typography["font_weight"] if typography else DEFAULT_WEIGHT
+    return str(FONTS.get(weight, FONTS[DEFAULT_WEIGHT]))
+
+
+def _merge_better(items: list[dict], members: list[int], whole: Region, cells: dict) -> bool:
+    texts = [items[i]["text"] for i in members]
+    joined = join_balloon_texts(texts)
+    if joined != " ".join(" ".join(text.split()) for text in texts):
+        return True  # a repeated translation was dropped: the columns are one utterance
+    if any(cells[i] is None for i in members):
+        return True
+
+    def size(text, region, font_path):
+        layout = fit_text(renderable(text, font_path), region, font_path, MIN_SIZE, MAX_SIZE)
+        return layout.font_size if layout.fits else 0
+
+    font_path = _item_font(items[members[0]])
+    split = min(size(items[i]["text"], cells[i], _item_font(items[i])) for i in members)
+    return size(joined, whole, font_path) > split
+
+
+def _own_cell(region: Region, bbox, others: list) -> Region:
+    """The part of a region nearer to its own text box than to the other boxes inside it."""
+    h, w = region.mask.shape
+    gy, gx = np.mgrid[region.y0:region.y0 + h, region.x0:region.x0 + w]
+    own = _box_distance(bbox, gx, gy)
+    nearest_other = np.min(np.stack([_box_distance(other, gx, gy) for other in others]), axis=0)
+    cell = region.mask & (own <= nearest_other)
+    if cell.sum() < 0.2 * region.mask.sum():
+        return region
+    return Region(cell, region.x0, region.y0, region.is_balloon, region.background)
+
+
 def _spans(mask: np.ndarray, y: int, height: int) -> tuple[int, int] | None:
     """Longest horizontal span that is free in EVERY pixel row of the band [y, y + height)."""
     if y < 0 or y + height > mask.shape[0]:
@@ -255,6 +448,7 @@ def _split_word(word: str, font, max_w: float, allow_chars: bool = True) -> list
         return None
     pieces = []
     rest = word
+    syllable_cuts = 0
     while font.getlength(rest) > max_w and len(rest) > 1:
         cut = None
         if "-" in rest.strip("-"):  # "Shin-chan": break only at its own hyphens, never "S-|sangat"
@@ -263,9 +457,15 @@ def _split_word(word: str, font, max_w: float, allow_chars: bool = True) -> list
                 if rest[index] == "-" and left_letters >= 2 and font.getlength(rest[:index + 1]) <= max_w:
                     cut = (rest[:index + 1], rest[index + 1:])
                     break
-        elif _HYPH is not None:
+        elif _HYPH is not None and not (not allow_chars and MAX_WORD_HYPHENS is not None
+                                        and syllable_cuts >= MAX_WORD_HYPHENS):
+            syllable_cuts += 1
             for left, right in _HYPH.iterate(rest):
                 if len(right.strip(".,!?-")) < 3 or len(left.strip("-")) < 3:  # no "Wa-" / "n..." splits
+                    continue
+                # Indonesian syllables are V-CV: a consonant before a vowel starts the next syllable,
+                # so a break between them is wrong ("deng-anku" for "de-ngan-ku")
+                if SYLLABLE_RULE and left[-1:].isalpha() and left[-1].lower() not in "aeiou" and right[:1].lower() in "aeiou":
                     continue
                 piece = left if left.endswith("-") else left + "-"  # "Ayumi-|chan" keeps one hyphen
                 if font.getlength(piece) <= max_w:
@@ -283,48 +483,119 @@ def _split_word(word: str, font, max_w: float, allow_chars: bool = True) -> list
     return pieces + [rest]
 
 
-def _try_layout(text: str, region: Region, font, size: int, line_spacing: float, hyphenate: bool) -> Layout | None:
+def _fill_lines(words: list[str], mask: np.ndarray, font, y: int, lh: int, n_lines: int, hyphenate: bool):
+    """Greedy lines from row y down, each as wide as the free span at its height, at most n_lines.
+
+    Returns (lines, hyphens), or None when a word fits no span or more lines are needed.
+    """
+    lines, hyphens, queue = [], 0, list(words)
+    while queue:
+        if len(lines) == n_lines:
+            return None
+        span = _spans(mask, y, lh)
+        if span is None:
+            return None
+        max_w = span[1] - span[0]
+        cur = ""
+        while queue:
+            cand = (cur + " " + queue[0]).strip()
+            if font.getlength(cand) <= max_w:
+                cur = cand
+                queue.pop(0)
+            elif not cur:
+                if not hyphenate:
+                    return None
+                parts = _split_word(queue[0], font, max_w, allow_chars=False)
+                if parts is None:
+                    return None
+                queue.pop(0)
+                hyphens += len(parts) - 1
+                cur = parts[0]
+                queue[:0] = parts[1:]
+                break
+            else:
+                break
+        if not cur or font.getlength(cur) > max_w:
+            return None
+        lines.append((cur, span, y))
+        y += lh
+    return lines, hyphens
+
+
+def _balanced(words: list[str], widths: list[int], font) -> list[str] | None:
+    """Words over len(widths) lines so that every line fills a similar share of its width.
+
+    Dynamic programming over the break points, cost = sum of the squared unused share per line;
+    greedy filling (fullest first lines, often one word left on the last) is a valid but
+    unbalanced solution of the same problem.
+    """
+    n, m = len(widths), len(words)
+    if n < 2 or m < n:
+        return None
+    length = {}
+
+    def width(j, i):
+        if (j, i) not in length:
+            length[j, i] = font.getlength(" ".join(words[j:i]))
+        return length[j, i]
+
+    inf = float("inf")
+    cost = [[inf] * (n + 1) for _ in range(m + 1)]
+    back = [[0] * (n + 1) for _ in range(m + 1)]
+    cost[0][0] = 0.0
+    for k in range(1, n + 1):
+        for i in range(k, m - (n - k) + 1):
+            for j in range(i - 1, k - 2, -1):
+                if cost[j][k - 1] == inf:
+                    continue
+                w = width(j, i)
+                if w > widths[k - 1]:
+                    break  # more words only get wider
+                c = cost[j][k - 1] + (1 - w / widths[k - 1]) ** 2
+                if c < cost[i][k]:
+                    cost[i][k], back[i][k] = c, j
+    if cost[m][n] == inf:
+        return None
+    lines, i = [], m
+    for k in range(n, 0, -1):
+        j = back[i][k]
+        lines.append(" ".join(words[j:i]))
+        i = j
+    return lines[::-1]
+
+
+def _try_layout(text: str, region: Region, font, size: int, line_spacing: float, hyphenate: bool,
+                balance: bool = False) -> Layout | None:
+    """Lines of `text` at this size inside the region, the block centred on the region, or None.
+
+    The research version started from a one-line guess centred on the region and gave up as soon
+    as the lines ran out of room below the centre, so long texts only fitted (at a much smaller
+    size) in the lower half of the balloon. Every line count is tried, each block centred.
+    """
     words = text.split()
     lh = int(size * line_spacing)
     ys, xs = np.where(region.mask)
     top, bottom = ys.min(), ys.max() + 1
     cy = int(ys.mean())
-    n_lines = 1
-    for _ in range(4):  # the number of lines moves the block vertically, so repeat until stable
+    lines = None
+    for n_lines in range(1, (bottom - top) // lh + 1):
         y = max(top, min(cy - n_lines * lh // 2, bottom - n_lines * lh))
-        lines = []
-        hyphens = 0
-        queue = list(words)
-        while queue:
-            span = _spans(region.mask, y, lh)
-            if span is None:
-                return None
-            max_w = span[1] - span[0]
-            cur = ""
-            while queue:
-                cand = (cur + " " + queue[0]).strip()
-                if font.getlength(cand) <= max_w:
-                    cur = cand
-                    queue.pop(0)
-                elif not cur:
-                    if not hyphenate:
-                        return None
-                    parts = _split_word(queue.pop(0), font, max_w, allow_chars=False)
-                    if parts is None:
-                        return None
-                    hyphens += len(parts) - 1
-                    cur = parts[0]
-                    queue[:0] = parts[1:]
-                    break
-                else:
-                    break
-            if font.getlength(cur) > max_w:
-                return None
-            lines.append((cur, span, y))
-            y += lh
-        if len(lines) == n_lines:
-            break
-        n_lines = len(lines)
+        result = _fill_lines(words, region.mask, font, y, lh, n_lines, hyphenate)
+        if result is None:
+            continue
+        lines, hyphens = result
+        if len(lines) < n_lines:  # fewer lines than planned: centre them if they still fit there
+            y = max(top, min(cy - len(lines) * lh // 2, bottom - len(lines) * lh))
+            centred = _fill_lines(words, region.mask, font, y, lh, len(lines), hyphenate)
+            if centred is not None:
+                lines, hyphens = centred
+        break
+    if lines is None:
+        return None
+    if balance and not hyphens and len(lines) > 1:
+        texts = _balanced(words, [span[1] - span[0] for _, span, _ in lines], font)
+        if texts is not None:
+            lines = [(line, span, top_y) for line, (_, span, top_y) in zip(texts, lines)]
     # One shared centre axis (as a letterer would), moved only where a line
     # would otherwise leave its free span.
     axis = int(np.median([(span[0] + span[1]) / 2 for _, span, _ in lines]))
@@ -345,6 +616,12 @@ def _largest_fit(text, region, font_path, min_size, max_size, line_spacing, hyph
             best, lo = lay, mid + 1
         else:
             hi = mid - 1
+    # fitting is not strictly monotonic in the size (line breaks change), so look a little higher
+    start = best.font_size if best is not None else min_size - 1
+    for size in range(start + 1, min(max_size, start + FIT_PROBE) + 1):
+        lay = _try_layout(text, region, _font(font_path, size), size, line_spacing, hyphenate)
+        if lay is not None:
+            best = lay
     return best
 
 
@@ -358,14 +635,25 @@ def fit_text(text: str, region: Region, font_path: str, min_size: int = MIN_SIZE
         candidates.append(_largest_fit(text, region, font_path, min_size, max_size, line_spacing, True))
     candidates = [layout for layout in candidates if layout is not None]
     if candidates:  # ties keep the unhyphenated layout
-        return max(candidates, key=lambda layout: layout.font_size - HYPHEN_PENALTY * layout.hyphens)
+        if HYPHEN_COST is None:
+            best = max(candidates, key=lambda layout: layout.font_size - HYPHEN_PENALTY * layout.hyphens)
+        else:
+            best = max(candidates, key=lambda layout: layout.font_size * (1 - HYPHEN_COST * layout.hyphens))
+        if BALANCE_LINES and not best.hyphens and len(best.lines) > 1:
+            size = best.font_size
+            balanced = _try_layout(text, region, _font(font_path, size), size, line_spacing, False, balance=True)
+            if balanced is not None and len(balanced.lines) == len(best.lines):
+                return balanced
+        return best
     # does not fit even at the minimum size: lay out over the region's width and mark as overflow
     ys, xs = np.where(region.mask)
     font = _font(font_path, min_size)
     max_w = max(1, xs.max() - xs.min() + 1)
     lines, cur = [], ""
     for wd in text.split():
-        for part in (_split_word(wd, font, max_w) if hyphenate else [wd]):
+        # syllable breaks only: a word cut per character ("Janga-n!") reads worse than one a little too wide
+        parts = (_split_word(wd, font, max_w, allow_chars=not OVERFLOW_WHOLE_WORDS) if hyphenate else None) or [wd]
+        for part in parts:
             cand = (cur + " " + part).strip()
             if font.getlength(cand) <= max_w or not cur:
                 cur = cand
@@ -392,39 +680,86 @@ def _style(region: Region, typography: dict | None, font_size: int) -> tuple[int
     return fill, width, outline
 
 
-def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, list[dict]]:
+def _glyph_mask(lines, font, stroke_width: int):
+    """(x0, y0, bool mask) of the pixels the rendered lines cover, for evaluation."""
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    boxes = [probe.textbbox((cx, y), line, font=font, anchor="ma", stroke_width=stroke_width) for line, cx, y in lines]
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    canvas = Image.new("L", (max(1, x1 - x0), max(1, y1 - y0)), 0)
+    draw = ImageDraw.Draw(canvas)
+    for line, cx, y in lines:
+        draw.text((cx - x0, y - y0), line, font=font, fill=255, anchor="ma", stroke_width=stroke_width, stroke_fill=255)
+    return x0, y0, np.array(canvas) > 0
+
+
+def typeset_page(image: Image.Image, items: list[dict], debug: dict | None = None,
+                 balloons: list[np.ndarray] | None = None) -> tuple[Image.Image, list[dict]]:
     """Render translations onto a cleaned page.
 
     items: {"id", "bbox": [x0, y0, x1, y1] in image pixels, "text": str,
             "typography": analyze_text() result in image pixels, or None,
             "kind": "sfx" for a sound effect (display font, placed last, skipped
             when dialogue already covers its box), otherwise dialogue}.
+    balloons: optional page-size bool masks of the speech balloons (segmentation model);
+            without them the balloon is searched by flood fill on the cleaned page.
     Returns the rendered image (same mode as the input) and a report per item.
+    `debug` (evaluation only): filled with {"glyphs": {index: (x0, y0, mask)}, "regions": {index: Region}}.
     """
     gray = np.array(image.convert("L"))
     out = image.copy()
     draw = ImageDraw.Draw(out)
     occupied = np.zeros(gray.shape, bool)
+    segmented, groups = (balloon_regions(gray, items, balloons, merge=MERGE_SHARED_BALLOON)
+                         if balloons is not None else ({}, {}))
+    merged = {member: head for head, members in groups.items() for member in members[1:]}
 
     jobs = []
     for index, item in enumerate(items):
+        if index in merged:
+            continue
         typography = item.get("typography")
         sfx = item.get("kind") == "sfx"
+        raw = join_balloon_texts([items[member]["text"] for member in groups.get(index, [index])])
         if sfx:
             weight, font_path = "display", str(SFX_FONT)
-            text = renderable(item["text"].upper(), font_path)
+            text = renderable(raw.upper(), font_path)
         else:
             weight = typography["font_weight"] if typography else DEFAULT_WEIGHT
             font_path = str(FONTS.get(weight, FONTS[DEFAULT_WEIGHT]))
-            text = renderable(item["text"].upper() if UPPERCASE else item["text"], font_path)
+            text = renderable(raw.upper() if UPPERCASE else raw, font_path)
+            sizes = [items[m]["typography"]["font_size"] for m in groups.get(index, []) if items[m].get("typography")]
+            if typography and sizes:  # a merged block keeps the largest original size as its cap
+                typography = {**typography, "font_size": max(sizes)}
         if not text:
             continue
         light = not sfx and (typography is None or typography["background"] >= 128)
-        region = balloon_region(gray, item["bbox"], light=light)
+        region = segmented.get(index) or balloon_region(gray, item["bbox"], light=light)
         jobs.append((index, item, typography, weight, font_path, text, region, sfx))
+    if OWN_CELL:  # areas found without segmentation: keep texts out of each other's space
+        boxes = {job[0]: job[1]["bbox"] for job in jobs if not job[7]}
+        for position, (index, item, typography, weight, font_path, text, region, sfx) in enumerate(jobs):
+            if sfx or index in segmented:
+                continue
+            h, w = region.mask.shape
+            others = []
+            for other, (x1, y1, x2, y2) in boxes.items():
+                cx, cy = int((x1 + x2) / 2) - region.x0, int((y1 + y2) / 2) - region.y0
+                if other != index and 0 <= cx < w and 0 <= cy < h and region.mask[cy, cx]:
+                    others.append((x1, y1, x2, y2))
+            if others:
+                jobs[position] = (index, item, typography, weight, font_path, text,
+                                  _own_cell(region, item["bbox"], others), sfx)
     # balloons first: their area is the most certain, other texts give way to
     # them, and sound effects give way to all dialogue
     jobs.sort(key=lambda job: (job[7], not job[6].is_balloon, job[0]))
+
+    page_cap = MAX_SIZE
+    if SIZE_POLICY == "page":
+        sizes = [fit_text(text, region, font_path, MIN_SIZE, MAX_SIZE, hyphenate=HYPHENATE).font_size
+                 for _, _, _, _, font_path, text, region, sfx in jobs if not sfx and region.is_balloon]
+        if sizes:
+            page_cap = int(round(float(np.median(sizes)) * PAGE_SIZE_SLACK))
 
     reports = {}
     for index, item, typography, weight, font_path, text, region, sfx in jobs:
@@ -432,6 +767,9 @@ def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, li
         if sfx:
             x0, y0, x1, y1 = item["bbox"]
             max_size = int(np.clip(round(SFX_SIZE * min(x1 - x0, y1 - y0)), MIN_SIZE, SFX_MAX_SIZE))
+        elif SIZE_POLICY == "page":
+            original = typography["font_size"] * SIZE_FROM_JAPANESE if typography else 0
+            max_size = int(np.clip(max(page_cap, round(original)), MIN_SIZE, MAX_SIZE))
         elif typography:
             max_size = int(np.clip(round(typography["font_size"] * SIZE_FROM_JAPANESE), MIN_SIZE, MAX_SIZE))
         h, w = region.mask.shape
@@ -458,8 +796,17 @@ def typeset_page(image: Image.Image, items: list[dict]) -> tuple[Image.Image, li
                       stroke_width=outline_width, stroke_fill=outline)
             left, top, right, bottom = draw.textbbox((cx, y), line, font=font, anchor="ma", stroke_width=outline_width)
             occupied[max(0, top - gap):bottom + gap, max(0, left - gap):right + gap] = True
+        if debug is not None and layout.lines:
+            debug.setdefault("glyphs", {})[index] = _glyph_mask(layout.lines, font, outline_width)
+            debug.setdefault("regions", {})[index] = region
         reports[index] = {"id": item.get("id"), "kind": "sfx" if sfx else "text",
                           "font_size": layout.font_size, "max_size": max_size,
                           "font_weight": weight, "fits": layout.fits, "lines": len(layout.lines),
                           "in_balloon": region.is_balloon, "fill": fill if isinstance(fill, int) else fill[0]}
+        if index in groups:
+            reports[index]["merged"] = [items[member].get("id") for member in groups[index][1:]]
+    for member, head in merged.items():  # joined into the first text of their balloon
+        if head in reports:
+            reports[member] = {**reports[head], "id": items[member].get("id"), "merged_into": items[head].get("id")}
+            reports[member].pop("merged", None)
     return out, [reports[index] for index in sorted(reports)]

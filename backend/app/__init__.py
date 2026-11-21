@@ -1,3 +1,6 @@
+import logging
+import os
+
 from flask import Flask, jsonify
 from sqlalchemy import inspect, text
 from app.config import Config
@@ -6,7 +9,30 @@ from app.routes.health import health_bp
 from app.routes.authentication import authentication_bp
 from app.routes.manga import manga_bp
 
+
+def apply_cpu_affinity():
+    """Pin the process to the CPUs in CPU_AFFINITY (e.g. "0-11"), if set.
+
+    On hybrid Intel laptops (P- and E-cores) Windows sometimes runs the Python
+    thread on an E-core: local LLM generation, bound by one thread launching
+    GPU kernels, then took 2x longer from one page to the next (5.7 vs 12
+    tokens/s on an i7-12650H; 0-11 are its P-core threads).
+    """
+    spec = os.getenv("CPU_AFFINITY", "").strip()
+    if not spec:
+        return
+    try:
+        import psutil
+
+        cpus = sorted({cpu for part in spec.split(",") for cpu in (
+            range(int(part.split("-")[0]), int(part.split("-")[1]) + 1) if "-" in part else [int(part)])})
+        psutil.Process().cpu_affinity(cpus)
+    except (ImportError, ValueError, OSError) as error:
+        logging.getLogger(__name__).warning("CPU_AFFINITY=%s not applied: %s", spec, error)
+
+
 def create_app(config_class=Config):
+    apply_cpu_affinity()
     app_instance = Flask(__name__)
     app_instance.config.from_object(config_class)
 
