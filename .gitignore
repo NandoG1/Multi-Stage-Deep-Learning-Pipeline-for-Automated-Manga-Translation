@@ -2,4 +2,4 @@ datasets
 venv
 /train_data
 /PaddleOCR
-/models
+/backend/models
