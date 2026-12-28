@@ -52,11 +52,6 @@ async function renderPage(document: PDFDocumentProxy, pageNumber: number) {
   }
 }
 
-/**
- * The manga reader for a PDF that only exists in the browser, such as a fresh
- * translation result. Pages are rendered locally with pdf.js. Remount it (with
- * a `key`) when the PDF changes.
- */
 export function PdfBlobReader({
   pdf,
   title,
@@ -87,7 +82,6 @@ export function PdfBlobReader({
       if (!cancelled) setPdfDocument(opened);
     })().catch((loadError: unknown) => {
       if (cancelled) return;
-      // pdf.js reports problems in English only; show the reader's wording.
       console.error(loadError);
       setError(fallbackError);
     });

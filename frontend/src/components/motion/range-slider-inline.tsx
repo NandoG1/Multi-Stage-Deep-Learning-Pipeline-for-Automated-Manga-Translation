@@ -1,5 +1,4 @@
 "use client";
-// beui.dev/components/motion/range-slider
 
 import {
   animate,
@@ -34,20 +33,11 @@ import { capturePointer, releasePointer, TOUCH_GESTURE_CLASS } from "@/lib/touch
 import { cn } from "@/lib/utils";
 
 export interface InlineSliderProps extends SliderOptions {
-  /** Rounds snap-stop values. While dragging, the readout keeps this step's decimal precision. */
   step?: number;
-  /** Compact label inside the left edge of the track. */
   label: string;
-  /** Formats the inline value without changing its precision. */
   format?: (value: number) => string;
-  /** Show markers for the ten evenly spaced snap stops, except where they overlap inline text. */
   showTicks?: boolean;
   orientation?: "horizontal" | "vertical";
-  /**
-   * Mirror the slider without changing the value it reports: the smallest value
-   * sits at the right (horizontal) or bottom (vertical), and the fill grows
-   * from that side.
-   */
   reverse?: boolean;
   className?: string;
 }
@@ -61,8 +51,6 @@ export function InlineSlider({
     : <HorizontalInlineSlider {...props} />;
 }
 
-/** An always-visible inline slider with an inset fill and a thumb that parts
- * around its labels, keeping their text readable as the handle passes them. */
 function HorizontalInlineSlider({
   label,
   format = String,
@@ -123,18 +111,12 @@ function HorizontalInlineSlider({
     return () => observer.disconnect();
   }, [trackProps.ref]);
 
-  // Each stop owns both a value and a physical position. As in RangeSlider,
-  // the stops span the entire track at even intervals; text only affects
-  // whether a marker is painted, never whether its stop remains interactive.
   const endX = Math.max(HANDLE_START, geometry.width - HANDLE_END_INSET);
   const stops = useMemo(
     () => buildStops({ min, max, step, start: HANDLE_START, end: endX, reverse }),
     [min, max, step, endX, reverse],
   );
   const restingX = mapBetweenStops(stops.byValue, current, "value", "pos");
-  // One motion value owns the thumb for the entire gesture. Pointer movement
-  // writes pixels directly; only release/click/keyboard changes use a spring.
-  // Never derive dragging pixels from a rounded value or swap to a lagging spring.
   const handleX = useMotionValue(restingX);
   const restingTarget = useRef(restingX);
   const settleTo = useCallback((x: number) => {
@@ -151,9 +133,6 @@ function HorizontalInlineSlider({
     handleX.stop();
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
   }, [handleX]);
-  // Slide a fixed-size fill inside the inset clipping window. The labels and
-  // dots stay above it, and only transforms animate. The fill grows from the
-  // left, or from the right when the slider is reversed.
   const fillX = useTransform(handleX, (x) => {
     if (reverse) {
       const left = x <= HANDLE_START ? 2 : x - 4;
@@ -162,9 +141,6 @@ function HorizontalInlineSlider({
     const right = x >= endX ? geometry.width - 2 : x + 8;
     return right - geometry.width + 2;
   });
-  // Part progressively over six pixels at each text edge instead of
-  // toggling the stem on/off in a single pointer frame. The thumb uses the
-  // same two-dot treatment across both the label and numeric readout.
   const split = useTransform(handleX, (x) => {
     const overlap = (start: number, end: number) => Math.max(0, Math.min(
       1,
@@ -244,8 +220,6 @@ function HorizontalInlineSlider({
         event.preventDefault();
         const pointerX = event.clientX - rect.left;
         const thumbX = handleX.get();
-        // Grabbing the thumb preserves the exact grab point. A track click
-        // waits for release, so it glides to a dot without an intermediate jump.
         const offset = Math.abs(pointerX - thumbX - 2) <= 12 ? pointerX - thumbX : 2;
         gesture.current = { id: event.pointerId, left: rect.left, offset, x: thumbX };
         setDragging(true);
@@ -263,8 +237,6 @@ function HorizontalInlineSlider({
         );
         active.x = x;
         handleX.set(x);
-        // Use the same piecewise map as the resting stops, so value and
-        // position agree throughout the drag.
         queueDragCommit(mapBetweenStops(stops.byPosition, x, "pos", "value"));
       }}
       onPointerUp={endGesture}
@@ -325,7 +297,6 @@ function HorizontalInlineSlider({
         {...sliderProps}
         onKeyDown={(event) => {
           if (options.disabled) return;
-          // Left and right follow the visual direction, so they swap when reversed.
           const next = {
             ArrowRight: reverse ? lowerStop : higherStop,
             ArrowLeft: reverse ? higherStop : lowerStop,

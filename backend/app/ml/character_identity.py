@@ -1,20 +1,3 @@
-"""Character identity across pages: MobileNetV4 embedder + agglomerative clustering.
-
-Trained in skripsi/character/character.ipynb, a port of identity/ in the
-research repo: MobileNetV4-Conv-Small (ImageNet) with a 128-d projection
-head, fine-tuned with supervised contrastive loss on Manga109 face crops
-(87 titles); the clustering threshold was chosen on 11 validation titles.
-
-On 11 unseen test titles, clustering every 10 images (about one chapter):
-    face crops                        ARI 0.540  AMI 0.580  (ImageNet weights 0.115, WD tagger 0.304)
-    pipeline crops (face, else head)  ARI 0.411  AMI 0.457
-    head crops only                   ARI 0.161
-It still splits some people: about 15 clusters for 7.4 real characters per chapter.
-
-Crops follow the training data: grayscale, face box + 15% margin (or the top
-40% of the body when no face was detected), longest side at most 160 px,
-padded white to a square of 128 px.
-"""
 import json
 import os
 from pathlib import Path
@@ -25,6 +8,8 @@ import torch
 from PIL import Image
 from scipy.cluster.hierarchy import fcluster, linkage
 from torch import nn
+
+from app.ml.manga_pdf import model_scale, open_pdf, render_page_gray, scale_box
 
 MODEL_DIR = Path(os.getenv(
     "IDENTITY_MODEL_DIR",
@@ -59,7 +44,6 @@ class Embedder(nn.Module):
 
 
 def load_model():
-    """Load the embedder and its clustering threshold once per process."""
     global _model
     with _load_lock:
         if _model is None:
@@ -128,11 +112,7 @@ def embed(crops):
 
 
 def assign_identities(crops, threshold=None):
-    """One person index per crop, numbered by first appearance; crops of the same person share it.
-
-    Average-linkage agglomerative clustering on cosine distance, cut at the
-    threshold stored with the model.
-    """
+    """One person index per crop, numbered by first appearance; crops of the same person share it."""
     if not crops:
         return []
     if len(crops) == 1:
@@ -141,3 +121,27 @@ def assign_identities(crops, threshold=None):
     clusters = fcluster(linkage(embed(crops), method="average", metric="cosine"), t=threshold, criterion="distance")
     first = {}
     return [first.setdefault(cluster, len(first)) for cluster in clusters]
+
+
+def identify_characters(pdf_bytes, pages):
+    """Fill `identity` of every character: one "person-N" per person across all pages of the upload."""
+    crops, owners = [], []
+    with open_pdf(pdf_bytes) as document:
+        for page, layout in zip(document, pages):
+            if not layout["characters"]:
+                continue
+            scale = model_scale(page)
+            gray = Image.fromarray(render_page_gray(page, scale))
+            faces = {face["id"]: face for face in layout["faces"]}
+            for character in layout["characters"]:
+                face = faces.get(character["face_id"]) or (character if character["source"] == "face" else None)
+                if face:
+                    crops.append(face_crop(gray, scale_box(face["bbox"], scale)))
+                    character["identity_crop"] = "face"
+                else:
+                    crops.append(head_crop(gray, scale_box(character["bbox"], scale)))
+                    character["identity_crop"] = "head"
+                owners.append(character)
+    for character, person in zip(owners, assign_identities(crops)):
+        character["identity"] = f"person-{person}"
+    return pages

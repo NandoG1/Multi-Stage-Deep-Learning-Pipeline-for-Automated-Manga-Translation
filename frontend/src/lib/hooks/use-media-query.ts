@@ -2,7 +2,6 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 
-/** Live result of a CSS media query. `serverValue` is used before hydration. */
 export function useMediaQuery(query: string, serverValue = false) {
   const subscribe = useCallback(
     (onChange: () => void) => {

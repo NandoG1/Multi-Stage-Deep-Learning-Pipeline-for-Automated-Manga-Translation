@@ -1,163 +1,13 @@
 "use client";
-// beui.dev/components/motion/center-morph-modal
 
 import { X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import {
-  cloneElement,
-  createContext,
-  isValidElement,
-  type ReactElement,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useCopy } from "@/components/language-provider";
 import { EASE_OUT } from "@/lib/ease";
 import { PresenceGate } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
-
-type CenterMorphModalContextValue = {
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  triggerId: string;
-  contentId: string;
-};
-
-const CenterMorphModalContext =
-  createContext<CenterMorphModalContextValue | null>(null);
-
-function useCenterMorphModalContext(component: string) {
-  const context = useContext(CenterMorphModalContext);
-  if (!context) {
-    throw new Error(`${component} must be used within <CenterMorphModal>`);
-  }
-  return context;
-}
-
-export interface CenterMorphModalProps {
-  children: ReactNode;
-  /** Controlled open state. */
-  open?: boolean;
-  /** Initial state when used uncontrolled. */
-  defaultOpen?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}
-
-/**
- * A modal whose full-size surface unfolds outward from its exact center.
- * Supports controlled and uncontrolled state through composable primitives.
- */
-export function CenterMorphModal({
-  children,
-  open: controlledOpen,
-  defaultOpen = false,
-  onOpenChange,
-}: CenterMorphModalProps) {
-  const id = useId();
-  const [internalOpen, setInternalOpen] = useState(defaultOpen);
-  const controlled = controlledOpen !== undefined;
-  const open = controlled ? controlledOpen : internalOpen;
-
-  const setOpen = useCallback(
-    (next: boolean) => {
-      if (!controlled) setInternalOpen(next);
-      onOpenChange?.(next);
-    },
-    [controlled, onOpenChange],
-  );
-
-  const value = useMemo<CenterMorphModalContextValue>(
-    () => ({
-      open,
-      setOpen,
-      triggerId: `${id}-trigger`,
-      contentId: `${id}-content`,
-    }),
-    [id, open, setOpen],
-  );
-
-  return (
-    <CenterMorphModalContext.Provider value={value}>
-      {children}
-    </CenterMorphModalContext.Provider>
-  );
-}
-
-export interface CenterMorphModalTriggerProps {
-  children: ReactElement;
-}
-
-/** Wraps one interactive element and opens or closes the modal. */
-export function CenterMorphModalTrigger({
-  children,
-}: CenterMorphModalTriggerProps) {
-  const context = useCenterMorphModalContext("CenterMorphModalTrigger");
-  if (!isValidElement(children)) return children;
-
-  const child = children as ReactElement<Record<string, unknown>>;
-  const childOnClick = child.props.onClick as
-    | ((event: React.MouseEvent<HTMLElement>) => void)
-    | undefined;
-
-  return cloneElement(child, {
-    id: context.triggerId,
-    onClick: (event: React.MouseEvent<HTMLElement>) => {
-      childOnClick?.(event);
-      if (!event.defaultPrevented) context.setOpen(!context.open);
-    },
-    "aria-haspopup": "dialog",
-    "aria-expanded": context.open,
-    "aria-controls": context.open ? context.contentId : undefined,
-  });
-}
-
-export interface CenterMorphModalCloseProps {
-  children: ReactElement;
-}
-
-/** Wraps one interactive element and closes the modal. */
-export function CenterMorphModalClose({
-  children,
-}: CenterMorphModalCloseProps) {
-  const context = useCenterMorphModalContext("CenterMorphModalClose");
-  if (!isValidElement(children)) return children;
-
-  const child = children as ReactElement<Record<string, unknown>>;
-  const childOnClick = child.props.onClick as
-    | ((event: React.MouseEvent<HTMLElement>) => void)
-    | undefined;
-
-  return cloneElement(child, {
-    onClick: (event: React.MouseEvent<HTMLElement>) => {
-      childOnClick?.(event);
-      if (!event.defaultPrevented) context.setOpen(false);
-    },
-  });
-}
-
-export interface CenterMorphModalContentProps {
-  children: ReactNode;
-  /** Accessible name announced by screen readers. */
-  ariaLabel: string;
-  /** Optional id of descriptive content inside the modal. */
-  ariaDescribedBy?: string;
-  /** Close on Escape or backdrop press. Default true. */
-  dismissible?: boolean;
-  /** Render the close control inside the panel's top-right corner. Default true. */
-  showCloseButton?: boolean;
-  closeButtonLabel?: string;
-  className?: string;
-  backdropClassName?: string;
-  /** Classes for the column that centres the panel (vertical padding lives here). */
-  containerClassName?: string;
-}
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -168,18 +18,10 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
-const CENTER_FOLDED_CLIP =
-  "inset(48% 48% 48% 48%)";
+const CENTER_FOLDED_CLIP = "inset(48% 48% 48% 48%)";
 const CENTER_OPEN_CLIP = "inset(0% 0% 0% 0%)";
 
-// Complex clip-path strings can snap when a spring resolves its final distance.
-// Keep the radius constant so the whole duration reads as surface unfolding,
-// rather than finishing early and spending its last frames rounding corners.
-const CENTER_UNFOLD_EASE = [0.2, 0, 0.2, 1] as const;
-const CENTER_UNFOLD_TRANSITION = {
-  duration: 0.18,
-  ease: CENTER_UNFOLD_EASE,
-} as const;
+const CENTER_UNFOLD_TRANSITION = { duration: 0.18, ease: [0.2, 0, 0.2, 1] } as const;
 
 function getFocusableElements(root: HTMLElement | null) {
   if (!root) return [];
@@ -188,18 +30,23 @@ function getFocusableElements(root: HTMLElement | null) {
   ).filter((element) => element.tabIndex >= 0);
 }
 
-export function CenterMorphModalContent({
-  children,
+export function CenterMorphModal({
+  open,
+  onOpenChange,
   ariaLabel,
-  ariaDescribedBy,
-  dismissible = true,
   showCloseButton = true,
-  closeButtonLabel,
   className,
-  backdropClassName,
   containerClassName,
-}: CenterMorphModalContentProps) {
-  const context = useCenterMorphModalContext("CenterMorphModalContent");
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  ariaLabel: string;
+  showCloseButton?: boolean;
+  className?: string;
+  containerClassName?: string;
+  children: ReactNode;
+}) {
   const reduce = useReducedMotion() ?? false;
   const copy = useCopy();
   const [mounted, setMounted] = useState(false);
@@ -208,7 +55,7 @@ export function CenterMorphModalContent({
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    if (!context.open) return;
+    if (!open) return;
 
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -219,9 +66,9 @@ export function CenterMorphModalContent({
     });
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dismissible) {
+      if (event.key === "Escape") {
         event.preventDefault();
-        context.setOpen(false);
+        onOpenChange(false);
         return;
       }
 
@@ -249,15 +96,14 @@ export function CenterMorphModalContent({
       cancelAnimationFrame(focusFrame);
       window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
-      document.getElementById(context.triggerId)?.focus();
     };
-  }, [context, dismissible]);
+  }, [open, onOpenChange]);
 
   if (!mounted) return null;
 
   return createPortal(
     <AnimatePresence>
-      {context.open ? (
+      {open ? (
         <PresenceGate>
           {({ isPresent, gate }) => (
             <>
@@ -265,7 +111,6 @@ export function CenterMorphModalContent({
                 type="button"
                 aria-label={copy.common.close}
                 tabIndex={-1}
-                disabled={!dismissible}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -274,30 +119,20 @@ export function CenterMorphModalContent({
                   duration: reduce ? 0.08 : 0.2,
                   ease: EASE_OUT,
                 }}
-                onClick={() => context.setOpen(false)}
-                className={cn(
-                  "pointer-events-auto fixed inset-0 z-[100] h-full w-full cursor-default bg-black/55",
-                  backdropClassName,
-                )}
+                onClick={() => onOpenChange(false)}
+                className="pointer-events-auto fixed inset-0 z-[100] h-full w-full cursor-default bg-black/55"
               />
 
-              {/* `inset-4` rather than `inset-0 p-4`: same content box, but the
-                  layer stays off the viewport edges. It never takes pointer
-                  events, so it carries `inert` alone. */}
               <div
                 inert={!isPresent}
                 className="pointer-events-none fixed inset-4 z-[100] flex items-center justify-center overflow-y-auto overscroll-contain"
               >
-                {/* Drop-shadow reads the clipped child's alpha, so depth follows the
-                    unfolding silhouette without introducing another panel layer. */}
                 <div className={cn("flex w-full flex-col items-center py-8", containerClassName)}>
                   <motion.div
                     ref={panelRef}
-                    id={context.contentId}
                     role="dialog"
                     aria-modal="true"
                     aria-label={ariaLabel}
-                    aria-describedby={ariaDescribedBy}
                     tabIndex={-1}
                     initial={
                       reduce
@@ -335,8 +170,8 @@ export function CenterMorphModalContent({
                     {showCloseButton ? (
                       <motion.button
                         type="button"
-                        aria-label={closeButtonLabel ?? copy.common.close}
-                        onClick={() => context.setOpen(false)}
+                        aria-label={copy.common.close}
+                        onClick={() => onOpenChange(false)}
                         initial={
                           reduce
                             ? { opacity: 0 }

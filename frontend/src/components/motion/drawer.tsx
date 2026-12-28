@@ -1,5 +1,4 @@
 "use client";
-// beui.dev/components/motion/drawer
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { createPortal } from "react-dom";
@@ -13,30 +12,19 @@ const subscribeToMount = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 
-export interface DrawerProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  side?: "left" | "right";
-  children: ReactNode;
-  /** Class for the panel surface. */
-  className?: string;
-  /** Class for the backdrop. */
-  backdropClassName?: string;
-  ariaLabel?: string;
-  /** Close when the backdrop is clicked. Default true. */
-  dismissable?: boolean;
-}
-
 export function Drawer({
   open,
   onOpenChange,
-  side = "right",
   children,
   className,
-  backdropClassName,
   ariaLabel,
-  dismissable = true,
-}: DrawerProps) {
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: ReactNode;
+  className?: string;
+  ariaLabel: string;
+}) {
   const reduce = useReducedMotion();
   const copy = useCopy();
   const isMounted = useSyncExternalStore(
@@ -59,12 +47,6 @@ export function Drawer({
     };
   }, [open, onOpenChange]);
 
-  const offscreen = side === "right" ? "100%" : "-100%";
-
-  // Two fixed siblings, no wrapper: the backdrop spans the viewport edges but
-  // paints the scrim, and the panel is inset off one side and paints its own
-  // surface, so neither is a transparent edge-spanning layer. Portal them to
-  // the document body so transformed or blurred ancestors cannot contain them.
   const drawer = (
     <AnimatePresence>
       {open ? (
@@ -73,17 +55,13 @@ export function Drawer({
             <motion.button
               type="button"
               aria-label={copy.common.close}
-              tabIndex={dismissable ? 0 : -1}
-              onClick={() => dismissable && onOpenChange(false)}
+              onClick={() => onOpenChange(false)}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.25, ease: EASE_OUT }}
               {...gate}
-              className={cn(
-                "fixed inset-0 z-[100] h-full w-full cursor-default bg-black/55",
-                backdropClassName,
-              )}
+              className="fixed inset-0 z-[100] h-full w-full cursor-default bg-black/55"
             />
           )}
         </PresenceGate>
@@ -95,18 +73,15 @@ export function Drawer({
               role="dialog"
               aria-modal="true"
               aria-label={ariaLabel}
-              initial={reduce ? { opacity: 0 } : { x: offscreen }}
+              initial={reduce ? { opacity: 0 } : { x: "-100%" }}
               animate={reduce ? { opacity: 1 } : { x: 0 }}
-              exit={reduce ? { opacity: 0 } : { x: offscreen }}
+              exit={reduce ? { opacity: 0 } : { x: "-100%" }}
               transition={
                 reduce ? { duration: 0.2, ease: EASE_OUT } : SPRING_PANEL
               }
               {...gate}
               className={cn(
-                "fixed inset-y-0 z-[100] flex w-80 max-w-[85vw] flex-col bg-background",
-                side === "right"
-                  ? "right-0 border-l-2 border-foreground"
-                  : "left-0 border-r-2 border-foreground",
+                "fixed inset-y-0 left-0 z-[100] flex w-80 max-w-[85vw] flex-col border-r-2 border-foreground bg-background",
                 className,
               )}
             >

@@ -23,7 +23,6 @@ function LanguageSwitch({ label }: { label: string }) {
     <Tabs
       value={language}
       onValueChange={(value) => setLanguage(value === "ID" ? "ID" : "EN")}
-      variant="pill"
       className="shrink-0"
     >
       <TabsList wrapperClassName="w-auto" aria-label={label}>
@@ -34,7 +33,6 @@ function LanguageSwitch({ label }: { label: string }) {
   );
 }
 
-/** Light and dark side by side, built like the language switch next to it. */
 function ThemeSwitch({
   label,
   isDark,
@@ -52,7 +50,6 @@ function ThemeSwitch({
       onValueChange={(next) => {
         if (next !== value) onToggle();
       }}
-      variant="pill"
       className="shrink-0"
     >
       <TabsList wrapperClassName="w-auto" aria-label={label}>
@@ -86,7 +83,7 @@ export function AppHeader() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
-  const theme = useThemeToggle({ variant: "rectangle", start: "bottom-up" });
+  const theme = useThemeToggle();
 
   useEffect(() => {
     const syncSession = () => setSession(getAuthSession());
@@ -143,8 +140,6 @@ export function AppHeader() {
           <span className="lettering text-[1.35rem]">KAI</span>
         </Link>
 
-        {/* The active page is marked by a block that sits on the header's own
-            ink rule, like a tab cut into the edge of the page. */}
         <nav className="hidden h-full items-stretch lg:flex" aria-label={text.main}>
           {links.map((link) => (
             <Link
@@ -167,8 +162,6 @@ export function AppHeader() {
           {isDesktop && <LanguageSwitch label={text.language} />}
 
           <ThemeToggle
-            variant="rectangle"
-            start="bottom-up"
             className={cn(ICON_BUTTON, "border border-foreground")}
             iconClassName="size-[18px]"
           />
@@ -228,7 +221,6 @@ export function AppHeader() {
         <Drawer
           open={mobileMenuOpen}
           onOpenChange={setMobileMenuOpen}
-          side="left"
           ariaLabel={text.menu}
           className="w-[min(88vw,360px)] p-0"
         >

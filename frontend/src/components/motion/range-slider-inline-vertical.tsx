@@ -32,11 +32,6 @@ import {
 import { capturePointer, releasePointer, TOUCH_GESTURE_CLASS } from "@/lib/touch";
 import { cn } from "@/lib/utils";
 
-/**
- * The vertical twin of the inline slider: the same track, inset fill, dots and
- * parting thumb, turned on its side. The smallest value sits at the top so the
- * fill grows downwards like a scroll position; `reverse` puts it at the bottom.
- */
 export function VerticalInlineSlider({
   label,
   format = String,
@@ -103,8 +98,6 @@ export function VerticalInlineSlider({
     [min, max, step, endY, reverse],
   );
   const restingY = mapBetweenStops(stops.byValue, current, "value", "pos");
-  // As in the horizontal slider, one motion value owns the thumb for the whole
-  // gesture: pointer movement writes pixels, release and keys use a spring.
   const handleY = useMotionValue(restingY);
   const restingTarget = useRef(restingY);
   const settleTo = useCallback((y: number) => {
@@ -122,8 +115,6 @@ export function VerticalInlineSlider({
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
   }, [handleY]);
 
-  // Slide a fixed-size fill inside the inset clipping window, from the top
-  // (or from the bottom when reversed) down to the thumb.
   const fillY = useTransform(handleY, (y) => {
     if (reverse) {
       const top = y <= HANDLE_START ? 2 : y - 4;
@@ -132,7 +123,6 @@ export function VerticalInlineSlider({
     const bottom = y >= endY ? geometry.height - 2 : y + 8;
     return bottom - geometry.height + 2;
   });
-  // The thumb parts into two dots while it crosses the label or the readout.
   const split = useTransform(handleY, (y) => {
     const overlap = (start: number, end: number) => Math.max(0, Math.min(
       1,
@@ -212,8 +202,6 @@ export function VerticalInlineSlider({
         event.preventDefault();
         const pointerY = event.clientY - rect.top;
         const thumbY = handleY.get();
-        // Grabbing the thumb keeps the exact grab point; a track press waits
-        // for release and then glides to the nearest dot.
         const offset = Math.abs(pointerY - thumbY - 2) <= 12 ? pointerY - thumbY : 2;
         gesture.current = { id: event.pointerId, top: rect.top, offset, y: thumbY };
         setDragging(true);
@@ -301,7 +289,6 @@ export function VerticalInlineSlider({
             ArrowLeft: lowerStop,
             Home: min,
             End: max,
-            // Page keys follow the visual direction, like the arrows.
             PageUp: reverse ? max : min,
             PageDown: reverse ? min : max,
           }[event.key];

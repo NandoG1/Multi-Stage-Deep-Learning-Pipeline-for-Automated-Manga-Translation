@@ -5,25 +5,21 @@ import { useRouter } from "next/navigation";
 import { Check, LoaderCircle, Plus } from "lucide-react";
 import { AnimatedToastStack, useAnimatedToastStack } from "@/components/motion/animated-toast-stack";
 import { AttachmentUpload, type AttachmentUploadItem } from "@/components/motion/attachment-upload";
-import { StatefulButton, type ButtonState } from "@/components/motion/button";
-import {
-  CenterMorphModal,
-  CenterMorphModalContent,
-} from "@/components/motion/center-morph-modal";
+import { StatefulButton, type ButtonState } from "@/components/motion/stateful-button";
+import { CenterMorphModal } from "@/components/motion/center-morph-modal";
 import { PdfBlobReader } from "@/components/library/pdf-blob-reader";
 import { SelectField } from "@/components/select-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCopy, useLanguage } from "@/components/language-provider";
 import { getAuthSession } from "@/lib/auth";
-import { apiBlobRequest, apiRequest } from "@/lib/api";
+import { apiRequest, translateManga } from "@/lib/api";
 import {
   localizeError,
   type Copy,
   type MangaStatus,
 } from "@/lib/translate-copy";
 
-/** "custom" is what the order becomes once you drag a page yourself. */
 type ImageSortOrder = "upload" | "name-asc" | "name-desc" | "custom";
 
 const MANGA_STATUSES: MangaStatus[] = [
@@ -53,10 +49,6 @@ function sortAttachments(
     .map(({ item }) => item);
 }
 
-/**
- * States the one thing KAI does: Japanese in, Indonesian out. The two cells
- * meet on a diagonal gutter, the way manga panels are cut.
- */
 function LanguageDirection({ text }: { text: Copy["translate"] }) {
   return (
     <div
@@ -105,9 +97,7 @@ export default function TranslatePage() {
   const [addedToLibrary, setAddedToLibrary] = useState(false);
   const { toasts, showToast, updateToast, dismissToast } =
     useAnimatedToastStack({ defaultDuration: 4500, limit: 3 });
-  const files = attachments.flatMap((attachment) =>
-    attachment.file ? [attachment.file] : [],
-  );
+  const files = attachments.map((attachment) => attachment.file);
 
   useEffect(() => () => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -154,12 +144,9 @@ export default function TranslatePage() {
     setAttachments((current) => sortAttachments(current, value));
   };
 
-  const handleFilesAdded = (items: AttachmentUploadItem[], files: File[]) => {
-    const existingFiles = attachments.flatMap((attachment) =>
-      attachment.file ? [attachment.file] : [],
-    );
-    const combinedFiles = [...existingFiles, ...files];
-    const hasInvalidExtension = files.some((file) => {
+  const handleFilesAdded = (items: AttachmentUploadItem[], newFiles: File[]) => {
+    const combinedFiles = [...attachments.map((attachment) => attachment.file), ...newFiles];
+    const hasInvalidExtension = newFiles.some((file) => {
       const extension = file.name.split(".").pop()?.toLowerCase();
       return !extension || !["pdf", "png", "jpg", "jpeg"].includes(extension);
     });
@@ -205,10 +192,7 @@ export default function TranslatePage() {
     });
 
     try {
-      const pdf = await apiBlobRequest("/kai/manga/translate", {
-        method: "POST",
-        body: formData,
-      });
+      const pdf = await translateManga(formData);
       const firstName = files[0].name.replace(/\.[^.]+$/, "");
       const filename = `${firstName || "manga"}.pdf`;
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -328,7 +312,7 @@ export default function TranslatePage() {
               maxFileSize={100 * 1024 * 1024}
               maxTotalFileSize={100 * 1024 * 1024}
               itemNoun="pages"
-              classNames={{ dropzone: "min-h-[230px] sm:min-h-[270px]" }}
+              dropzoneClassName="min-h-[230px] sm:min-h-[270px]"
               toolbar={
                 canSortImages ? (
                   <SelectField
@@ -360,7 +344,6 @@ export default function TranslatePage() {
             )}
             <StatefulButton
               className="mt-5 h-12 w-full text-base"
-              size="lg"
               state={translateState}
               loadingText={text.translating}
               successText={text.completed}
@@ -394,8 +377,6 @@ export default function TranslatePage() {
               {addedToLibrary ? text.addedToLibrary : text.addToLibrary}
             </Button>
           </header>
-          {/* The library's reader, embedded in the page; its maximize button
-              takes the whole reader fullscreen. */}
           <div className="p-2 sm:p-4">
             <PdfBlobReader
               key={previewUrl}
@@ -408,76 +389,69 @@ export default function TranslatePage() {
         </section>
       )}
 
-      <CenterMorphModal open={addModalOpen} onOpenChange={setAddModalOpen}>
-        <CenterMorphModalContent
-          ariaLabel={text.addTitle}
-          className="w-full max-w-lg p-5 sm:p-7"
-        >
-          <h2 className="mb-5 pr-10 text-lg font-bold">{text.addTitle}</h2>
-          <form className="space-y-4" onSubmit={handleAddToLibrary}>
-            <label className="block space-y-1.5 text-sm font-semibold">
-              {text.mangaName}
-              <Input
-                value={addTitle}
-                onChange={(event) => setAddTitle(event.target.value)}
-                maxLength={150}
-                required
-              />
-            </label>
-            <div className="space-y-1.5">
-              <p className="text-sm font-semibold">{text.status}</p>
-              <SelectField
-                value={addStatus}
-                ariaLabel={text.status}
-                contentClassName="w-56"
-                options={MANGA_STATUSES.map((status) => ({
-                  value: status,
-                  label: copy.status[status],
-                }))}
-                onValueChange={(value) => {
-                  const next = MANGA_STATUSES.find((status) => status === value);
-                  if (next) setAddStatus(next);
-                }}
-              />
-            </div>
-            {addError && (
-              <p
-                role="alert"
-                className="border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
-              >
-                {addError}
-              </p>
-            )}
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="lg"
-                onClick={() => setAddModalOpen(false)}
-              >
-                {copy.common.cancel}
-              </Button>
-              <Button
-                type="submit"
-                size="lg"
-                disabled={savingManga || !addTitle.trim()}
-              >
-                {savingManga ? <LoaderCircle className="animate-spin" /> : <Check />}
-                {savingManga ? text.savingManga : text.saveManga}
-              </Button>
-            </div>
-          </form>
-        </CenterMorphModalContent>
+      <CenterMorphModal
+        open={addModalOpen}
+        onOpenChange={setAddModalOpen}
+        ariaLabel={text.addTitle}
+        className="w-full max-w-lg p-5 sm:p-7"
+      >
+        <h2 className="mb-5 pr-10 text-lg font-bold">{text.addTitle}</h2>
+        <form className="space-y-4" onSubmit={handleAddToLibrary}>
+          <label className="block space-y-1.5 text-sm font-semibold">
+            {text.mangaName}
+            <Input
+              value={addTitle}
+              onChange={(event) => setAddTitle(event.target.value)}
+              maxLength={150}
+              required
+            />
+          </label>
+          <div className="space-y-1.5">
+            <p className="text-sm font-semibold">{text.status}</p>
+            <SelectField
+              value={addStatus}
+              ariaLabel={text.status}
+              contentClassName="w-56"
+              options={MANGA_STATUSES.map((status) => ({
+                value: status,
+                label: copy.status[status],
+              }))}
+              onValueChange={(value) => {
+                const next = MANGA_STATUSES.find((status) => status === value);
+                if (next) setAddStatus(next);
+              }}
+            />
+          </div>
+          {addError && (
+            <p
+              role="alert"
+              className="border-l-4 border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {addError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="lg"
+              onClick={() => setAddModalOpen(false)}
+            >
+              {copy.common.cancel}
+            </Button>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={savingManga || !addTitle.trim()}
+            >
+              {savingManga ? <LoaderCircle className="animate-spin" /> : <Check />}
+              {savingManga ? text.savingManga : text.saveManga}
+            </Button>
+          </div>
+        </form>
       </CenterMorphModal>
 
-      <AnimatedToastStack
-        toasts={toasts}
-        onDismiss={dismissToast}
-        position="top-center"
-        placement="fixed"
-        classNames={{ root: "!top-[76px]" }}
-        portal
-      />
+      <AnimatedToastStack toasts={toasts} onDismiss={dismissToast} />
     </main>
   );
 }

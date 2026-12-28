@@ -17,41 +17,24 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 
-export type InputClassNames = {
-  root?: string;
-  label?: string;
-  field?: string;
-  input?: string;
-  leftIcon?: string;
-  rightIcon?: string;
-  successIcon?: string;
-  errorMessage?: string;
-};
-
-export interface InputProps extends Omit<
+interface InputProps extends Omit<
   InputHTMLAttributes<HTMLInputElement>,
   "value" | "defaultValue" | "onChange"
 > {
-  label?: string;
-  value?: string;
-  defaultValue?: string;
-  onChange?: (value: string) => void;
-  /** Truthy error triggers a shake, red border and (if a string) a message. */
-  error?: string | boolean;
-  /** Reserve one message line so validation does not shift nearby content. */
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
   reserveErrorLine?: boolean;
   success?: boolean;
   leftIcon?: ReactNode;
   rightIcon?: ReactNode;
-  className?: string;
-  classNames?: InputClassNames;
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   {
     label,
-    value: valueProp,
-    defaultValue,
+    value,
     onChange,
     onFocus,
     onBlur,
@@ -60,8 +43,6 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     success,
     leftIcon,
     rightIcon,
-    className,
-    classNames,
     disabled,
     id: idProp,
     type,
@@ -73,21 +54,14 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   const id = idProp ?? reactId;
   const reduce = useReducedMotion();
 
-  const controlled = valueProp !== undefined;
-  const [internal, setInternal] = useState(defaultValue ?? "");
-  const value = controlled ? (valueProp ?? "") : internal;
-
   const [focused, setFocused] = useState(false);
 
   const fieldRef = useRef<HTMLDivElement>(null);
 
   const hasError = Boolean(error);
-  const errorMessage = typeof error === "string" ? error : null;
 
-  // Right edge shows the success check, otherwise the caller's right icon.
   const rightSlot = success ? null : rightIcon;
 
-  // Shake the field when an error appears.
   useEffect(() => {
     if (!fieldRef.current || reduce || !hasError) return;
     animate(
@@ -97,26 +71,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     );
   }, [hasError, reduce]);
 
-  const handleChange = (next: string) => {
-    if (!controlled) setInternal(next);
-    onChange?.(next);
-  };
-
   return (
-    <div
-      className={cn("flex flex-col gap-1.5", className, classNames?.root)}
-    >
-      {label ? (
-        <label
-          htmlFor={id}
-          className={cn(
-            "text-sm font-semibold text-foreground",
-            classNames?.label,
-          )}
-        >
-          {label}
-        </label>
-      ) : null}
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-sm font-semibold text-foreground">
+        {label}
+      </label>
 
       <div
         ref={fieldRef}
@@ -135,15 +94,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           focused && !hasError && "border-foreground ring-2 ring-ring",
           hasError && "border-destructive ring-2 ring-destructive/30",
           disabled && "opacity-60",
-          classNames?.field,
         )}
       >
         {leftIcon ? (
           <span
-            className={cn(
-              "pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 items-center text-muted-foreground [&_svg]:h-4 [&_svg]:w-4",
-              classNames?.leftIcon,
-            )}
+            className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 items-center text-muted-foreground [&_svg]:h-4 [&_svg]:w-4"
           >
             {leftIcon}
           </span>
@@ -156,9 +111,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           value={value}
           disabled={disabled}
           aria-invalid={hasError || undefined}
-          aria-describedby={errorMessage ? `${id}-error` : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
           {...rest}
-          onChange={(e) => handleChange(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
           onFocus={(event) => {
             setFocused(true);
             onFocus?.(event);
@@ -173,7 +128,6 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
             leftIcon ? "pl-10" : "pl-3.5",
             rightSlot || success ? "pr-10" : "pr-3.5",
             disabled && "cursor-not-allowed",
-            classNames?.input,
           )}
         />
 
@@ -181,10 +135,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           <motion.svg
             viewBox="0 0 24 24"
             fill="none"
-            className={cn(
-              "absolute right-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-(--color-success)",
-              classNames?.successIcon,
-            )}
+            className="absolute right-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-(--color-success)"
           >
             <motion.path
               d="M5 12.5l4.5 4.5L19 7.5"
@@ -199,10 +150,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           </motion.svg>
         ) : rightSlot ? (
           <span
-            className={cn(
-              "absolute right-0 top-0 flex h-full items-center text-muted-foreground [&_button]:grid [&_button]:size-11 [&_button]:place-items-center [&_svg]:h-4 [&_svg]:w-4",
-              classNames?.rightIcon,
-            )}
+            className="absolute right-0 top-0 flex h-full items-center text-muted-foreground [&_button]:grid [&_button]:size-11 [&_button]:place-items-center [&_svg]:h-4 [&_svg]:w-4"
           >
             {rightSlot}
           </span>
@@ -211,7 +159,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
 
       <div className={reserveErrorLine ? "min-h-4" : "contents"}>
         <AnimatePresence initial={false}>
-          {errorMessage ? (
+          {error ? (
             <motion.p
               id={`${id}-error`}
               role="alert"
@@ -227,12 +175,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
                   : { opacity: 0, y: -4, filter: "blur(4px)" }
               }
               transition={{ duration: 0.2 }}
-              className={cn(
-                "text-xs text-destructive",
-                classNames?.errorMessage,
-              )}
+              className="text-xs text-destructive"
             >
-              {errorMessage}
+              {error}
             </motion.p>
           ) : null}
         </AnimatePresence>

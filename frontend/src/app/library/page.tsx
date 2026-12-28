@@ -103,14 +103,7 @@ export default function LibraryPage() {
           initialSortOrder={sort.order}
         />
       )}
-      <AnimatedToastStack
-        toasts={toasts}
-        onDismiss={dismissToast}
-        position="top-center"
-        placement="fixed"
-        classNames={{ root: "!top-[76px]" }}
-        portal
-      />
+      <AnimatedToastStack toasts={toasts} onDismiss={dismissToast} />
     </main>
   );
 }

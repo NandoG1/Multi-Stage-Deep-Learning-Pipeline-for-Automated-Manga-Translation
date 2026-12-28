@@ -1,9 +1,7 @@
 "use client";
-// beui.dev/components/motion/animated-toast-stack
 
 import {
   AlertCircle,
-  Bell,
   Check,
   Info,
   LoaderCircle,
@@ -23,76 +21,26 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { useCopy } from "@/components/language-provider";
 import { EASE_OUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
 
-export type ToastStatus = "neutral" | "info" | "loading" | "success" | "error";
-export type ToastPosition =
-  | "top-left"
-  | "top-center"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-center"
-  | "bottom-right";
+type ToastStatus = "info" | "loading" | "success" | "error";
 
-export type AnimatedToastAction = {
-  label: ReactNode;
-  onClick: (toast: AnimatedToast) => void;
-};
-
-export type AnimatedToast = {
+type Toast = {
   id: string;
-  title: ReactNode;
-  description?: ReactNode;
-  status?: ToastStatus;
-  icon?: ReactNode;
-  action?: AnimatedToastAction;
-  duration?: number;
-  dismissible?: boolean;
-  createdAt?: number;
-};
-
-export type ToastInput = Omit<AnimatedToast, "id" | "createdAt"> & {
-  id?: string;
-};
-
-export type ToastClassNames = {
-  root?: string;
-  item?: string;
-  surface?: string;
-  iconWrap?: string;
-  content?: string;
-  title?: string;
+  title: string;
   description?: string;
-  action?: string;
-  close?: string;
-  progress?: string;
+  status: ToastStatus;
+  duration: number;
+  createdAt: number;
 };
 
-export interface AnimatedToastStackProps {
-  toasts: AnimatedToast[];
-  onDismiss?: (id: string) => void;
-  position?: ToastPosition;
-  placement?: "static" | "fixed" | "absolute";
-  fixed?: boolean;
-  portal?: boolean;
-  portalRoot?: Element | null;
-  maxVisible?: number;
-  className?: string;
-  classNames?: ToastClassNames;
-  icons?: Partial<Record<ToastStatus, ReactNode>>;
-  renderToast?: (toast: AnimatedToast) => ReactNode;
-}
-
-export interface UseAnimatedToastStackOptions {
-  initialToasts?: ToastInput[];
-  defaultDuration?: number;
-  limit?: number;
-}
+type ToastInput = Pick<Toast, "title" | "description" | "status"> & {
+  duration?: number;
+};
 
 const STACK_SPRING: Transition = {
   type: "spring",
@@ -107,7 +55,6 @@ const CONTENT_TRANSITION = {
 } as const;
 
 const STATUS_ICON: Record<ToastStatus, LucideIcon> = {
-  neutral: Bell,
   info: Info,
   loading: LoaderCircle,
   success: Check,
@@ -115,55 +62,34 @@ const STATUS_ICON: Record<ToastStatus, LucideIcon> = {
 };
 
 const STATUS_CLASS: Record<ToastStatus, string> = {
-  neutral: "text-background bg-foreground",
   info: "text-background bg-foreground",
   loading: "text-primary-foreground bg-primary",
   success: "text-background bg-(--color-success)",
   error: "text-background bg-destructive",
 };
 
-const POSITION_CLASS: Record<ToastPosition, string> = {
-  "top-left": "left-4 top-4",
-  "top-center": "left-1/2 top-4 -translate-x-1/2",
-  "top-right": "right-4 top-4",
-  "bottom-left": "bottom-6 left-4",
-  "bottom-center": "bottom-6 left-1/2 -translate-x-1/2",
-  "bottom-right": "bottom-6 right-4",
-};
-
 let idSeed = 0;
 
-function createToast(input: ToastInput, defaultDuration: number): AnimatedToast {
-  return {
-    duration: defaultDuration,
-    dismissible: true,
-    ...input,
-    id: input.id ?? `toast-${Date.now()}-${idSeed++}`,
-    createdAt: Date.now(),
-  };
-}
-
 export function useAnimatedToastStack({
-  initialToasts = [],
   defaultDuration = 4200,
   limit,
-}: UseAnimatedToastStackOptions = {}) {
+}: { defaultDuration?: number; limit?: number } = {}) {
   const toastTimers = useRef<Map<string, { timer: number; signature: string }>>(new Map());
-  const [toasts, setToasts] = useState<AnimatedToast[]>(() =>
-    initialToasts.map((toast) => createToast(toast, defaultDuration)),
-  );
+  const [toasts, setToasts] = useState<Toast[]>([]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
-  const clearToasts = useCallback(() => {
-    setToasts([]);
-  }, []);
-
   const showToast = useCallback(
     (input: ToastInput) => {
-      const toast = createToast(input, defaultDuration);
+      const createdAt = Date.now();
+      const toast: Toast = {
+        duration: defaultDuration,
+        ...input,
+        id: `toast-${createdAt}-${idSeed++}`,
+        createdAt,
+      };
       setToasts((current) => {
         const next = [...current, toast];
         return typeof limit === "number" ? next.slice(-limit) : next;
@@ -180,7 +106,6 @@ export function useAnimatedToastStack({
           ? {
               ...toast,
               ...patch,
-              id,
               createdAt: patch.duration === undefined ? toast.createdAt : Date.now(),
             }
           : toast,
@@ -198,19 +123,17 @@ export function useAnimatedToastStack({
       }
     });
 
-    toasts.forEach((toast) => {
-      const duration = toast.duration ?? defaultDuration;
-      const existing = toastTimers.current.get(toast.id);
+    toasts.forEach(({ id, duration, createdAt }) => {
+      const existing = toastTimers.current.get(id);
 
       if (duration <= 0) {
         if (existing) {
           window.clearTimeout(existing.timer);
-          toastTimers.current.delete(toast.id);
+          toastTimers.current.delete(id);
         }
         return;
       }
 
-      const createdAt = toast.createdAt ?? Date.now();
       const signature = `${createdAt}:${duration}`;
 
       if (existing?.signature === signature) {
@@ -224,13 +147,13 @@ export function useAnimatedToastStack({
       const elapsed = Date.now() - createdAt;
       const remaining = Math.max(duration - elapsed, 0);
       const timer = window.setTimeout(() => {
-        toastTimers.current.delete(toast.id);
-        dismissToast(toast.id);
+        toastTimers.current.delete(id);
+        dismissToast(id);
       }, remaining);
 
-      toastTimers.current.set(toast.id, { timer, signature });
+      toastTimers.current.set(id, { timer, signature });
     });
-  }, [defaultDuration, dismissToast, toasts]);
+  }, [dismissToast, toasts]);
 
   useEffect(() => {
     const timers = toastTimers.current;
@@ -244,105 +167,52 @@ export function useAnimatedToastStack({
   }, []);
 
   return useMemo(
-    () => ({
-      toasts,
-      showToast,
-      updateToast,
-      dismissToast,
-      clearToasts,
-      setToasts,
-    }),
-    [clearToasts, dismissToast, showToast, toasts, updateToast],
+    () => ({ toasts, showToast, updateToast, dismissToast }),
+    [dismissToast, showToast, toasts, updateToast],
   );
 }
 
 export function AnimatedToastStack({
   toasts,
   onDismiss,
-  position = "bottom-right",
-  placement,
-  fixed = false,
-  portal,
-  portalRoot,
-  maxVisible = 4,
-  className,
-  classNames,
-  icons,
-  renderToast,
-}: AnimatedToastStackProps) {
+}: {
+  toasts: Toast[];
+  onDismiss: (id: string) => void;
+}) {
   const [portalTarget, setPortalTarget] = useState<Element | null>(null);
-  const visibleToasts = toasts.slice(-maxVisible);
-  const isBottom = position.startsWith("bottom");
-  const resolvedPlacement = placement ?? (fixed ? "fixed" : "static");
-  const shouldPortal = portal ?? resolvedPlacement === "fixed";
+  useEffect(() => setPortalTarget(document.body), []);
+  if (!portalTarget) return null;
 
-  useEffect(() => {
-    setPortalTarget(shouldPortal ? (portalRoot ?? document.body) : null);
-  }, [portalRoot, shouldPortal]);
-
-  const stack = (
+  return createPortal(
     <ol
       aria-live="polite"
       aria-atomic="false"
-      className={cn(
-        "pointer-events-none flex w-[calc(100vw-2rem)] max-w-sm gap-2",
-        isBottom ? "flex-col-reverse" : "flex-col",
-        resolvedPlacement === "fixed" && "fixed z-[90]",
-        resolvedPlacement === "absolute" && "absolute z-20",
-        resolvedPlacement !== "static" && POSITION_CLASS[position],
-        classNames?.root,
-        className,
-      )}
+      className="pointer-events-none fixed left-1/2 top-[76px] z-[90] flex w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 flex-col gap-2"
     >
       <AnimatePresence initial={false} mode="popLayout">
-        {visibleToasts.map((toast, index) => (
-          <ToastItem
-            key={toast.id}
-            toast={toast}
-            index={index}
-            onDismiss={onDismiss}
-            classNames={classNames}
-            icons={icons}
-            renderToast={renderToast}
-          />
+        {toasts.slice(-4).map((toast, index) => (
+          <ToastItem key={toast.id} toast={toast} index={index} onDismiss={onDismiss} />
         ))}
       </AnimatePresence>
-    </ol>
+    </ol>,
+    portalTarget,
   );
-
-  if (shouldPortal && !portalTarget) {
-    return null;
-  }
-
-  if (shouldPortal && portalTarget) {
-    return createPortal(stack, portalTarget);
-  }
-
-  return stack;
 }
 
 const ToastItem = memo(function ToastItem({
   toast,
   index,
   onDismiss,
-  classNames,
-  icons,
-  renderToast,
 }: {
-  toast: AnimatedToast;
+  toast: Toast;
   index: number;
-  onDismiss?: (id: string) => void;
-  classNames?: ToastClassNames;
-  icons?: Partial<Record<ToastStatus, ReactNode>>;
-  renderToast?: (toast: AnimatedToast) => ReactNode;
+  onDismiss: (id: string) => void;
 }) {
   const reduce = useReducedMotion();
   const copy = useCopy();
-  const status = toast.status ?? "neutral";
+  const { status, title, description } = toast;
   const Icon = STATUS_ICON[status];
-  const iconNode = icons?.[status] ?? toast.icon ?? <Icon className="h-3.5 w-3.5" />;
-  const canDismiss = toast.dismissible !== false && Boolean(onDismiss);
-  const hasDetails = Boolean(toast.description || toast.action);
+  const icon = <Icon className="h-3.5 w-3.5" />;
 
   return (
     <motion.li
@@ -369,35 +239,25 @@ const ToastItem = memo(function ToastItem({
             }
       }
       transition={STACK_SPRING}
-      drag={canDismiss && !reduce ? "x" : false}
+      drag={reduce ? false : "x"}
       dragConstraints={{ left: 0, right: 0 }}
       dragElastic={0.18}
       onDragEnd={(_, info) => {
-        if (!canDismiss || !onDismiss) return;
         if (Math.abs(info.offset.x) > 72 || Math.abs(info.velocity.x) > 520) {
           onDismiss(toast.id);
         }
       }}
-      className={cn("pointer-events-auto relative will-change-transform", classNames?.item)}
+      className="pointer-events-auto relative will-change-transform"
       style={{ zIndex: 20 - index }}
     >
-      <div
-        className={cn(
-          "relative overflow-hidden border-2 border-foreground bg-card p-3",
-          classNames?.surface,
-        )}
-      >
-        {renderToast ? (
-          renderToast(toast)
-        ) : (
-          <div className={cn("flex gap-3", hasDetails ? "items-start" : "items-center")}>
+      <div className="relative overflow-hidden border-2 border-foreground bg-card p-3">
+          <div className={cn("flex gap-3", description ? "items-start" : "items-center")}>
             <motion.span
               layout
               className={cn(
                 "inline-flex h-7 w-7 shrink-0 items-center justify-center ",
-                hasDetails && "mt-0.5",
+                description && "mt-0.5",
                 STATUS_CLASS[status],
-                classNames?.iconWrap,
               )}
             >
               <AnimatePresence mode="popLayout" initial={false}>
@@ -422,18 +282,18 @@ const ToastItem = memo(function ToastItem({
                   className="inline-flex"
                 >
                   {status === "loading" ? (
-                    <span className="inline-flex animate-spin">{iconNode}</span>
+                    <span className="inline-flex animate-spin">{icon}</span>
                   ) : (
-                    iconNode
+                    icon
                   )}
                 </motion.span>
               </AnimatePresence>
             </motion.span>
 
-            <div className={cn("min-w-0 flex-1", classNames?.content)}>
+            <div className="min-w-0 flex-1">
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.div
-                  key={`${toast.id}-${status}-${String(toast.title)}`}
+                  key={`${status}-${title}`}
                   initial={
                     reduce
                       ? { opacity: 0 }
@@ -452,56 +312,31 @@ const ToastItem = memo(function ToastItem({
                   transition={CONTENT_TRANSITION}
                 >
                   <p
-                    className={cn(
-                      "truncate text-sm font-medium leading-5 text-foreground",
-                      classNames?.title,
-                    )}
+                    className="truncate text-sm font-medium leading-5 text-foreground"
                   >
-                    {toast.title}
+                    {title}
                   </p>
-                  {toast.description ? (
+                  {description ? (
                     <p
-                      className={cn(
-                        "mt-0.5 line-clamp-2 text-xs leading-4 text-muted-foreground",
-                        classNames?.description,
-                      )}
+                      className="mt-0.5 line-clamp-2 text-xs leading-4 text-muted-foreground"
                     >
-                      {toast.description}
+                      {description}
                     </p>
                   ) : null}
                 </motion.div>
               </AnimatePresence>
 
-              {toast.action ? (
-                <button
-                  type="button"
-                  onClick={() => toast.action?.onClick(toast)}
-                  className={cn(
-                    "mt-2 inline-flex h-7 items-center border border-foreground px-3 text-xs font-semibold text-foreground transition-colors hover:bg-foreground hover:text-background",
-                    classNames?.action,
-                  )}
-                >
-                  {toast.action.label}
-                </button>
-              ) : null}
             </div>
 
-            {canDismiss ? (
-              <button
-                type="button"
-                onClick={() => onDismiss?.(toast.id)}
-                aria-label={copy.toast.dismiss}
-                className={cn(
-                  "inline-flex h-7 w-7 shrink-0 items-center justify-center text-foreground transition-colors hover:bg-foreground hover:text-background",
-                  classNames?.close,
-                )}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => onDismiss(toast.id)}
+              aria-label={copy.toast.dismiss}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center text-foreground transition-colors hover:bg-foreground hover:text-background"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
-        )}
-
       </div>
     </motion.li>
   );

@@ -6,8 +6,6 @@ import { LanguageProvider } from "@/components/language-provider";
 import { FaviconLogo } from "@/components/dynamic-logo";
 import { AppHeader } from "@/components/app-header";
 
-// Interface text. The width axis is loaded so small labels can run slightly
-// condensed without swapping typefaces.
 const archivo = Archivo({
   variable: "--font-archivo",
   subsets: ["latin"],
@@ -15,8 +13,6 @@ const archivo = Archivo({
   display: "swap",
 });
 
-// Lettering: a Japanese display gothic that also draws Latin, so 日本語 and
-// "Bahasa Indonesia" share one voice.
 const delaGothic = Dela_Gothic_One({
   variable: "--font-dela",
   weight: "400",

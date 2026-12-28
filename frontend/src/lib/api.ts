@@ -69,3 +69,38 @@ export async function apiBlobRequest(
 
   return response.blob();
 }
+
+const TRANSLATE_JOBS = "/kai/manga/translate/jobs";
+const POLL_INTERVAL = 3000;
+const MAX_FAILED_POLLS = 20;
+
+type TranslateJob = {
+  status: "queued" | "running" | "done" | "error";
+  error?: string;
+  code?: number;
+};
+
+/** Translate as a background job: a hosted app's proxy may cut a request that stays open for minutes. */
+export async function translateManga(body: FormData): Promise<Blob> {
+  const { job_id: jobId } = await apiRequest<{ job_id: string }>(TRANSLATE_JOBS, {
+    method: "POST",
+    body,
+  });
+
+  let failedPolls = 0;
+  while (true) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL));
+    let job: TranslateJob;
+    try {
+      job = await apiRequest<TranslateJob>(`${TRANSLATE_JOBS}/${jobId}`);
+      if (job.status === "done") return await apiBlobRequest(`${TRANSLATE_JOBS}/${jobId}/result`);
+      failedPolls = 0;
+    } catch (error) {
+      // A dropped connection is tried again; a job the server no longer knows is not.
+      failedPolls += 1;
+      if ((error instanceof ApiError && error.status === 404) || failedPolls >= MAX_FAILED_POLLS) throw error;
+      continue;
+    }
+    if (job.status === "error") throw new ApiError(job.error ?? "Translation failed.", job.code ?? 500);
+  }
+}

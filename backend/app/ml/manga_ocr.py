@@ -1,8 +1,3 @@
-"""Manga OCR with a fine-tuned manga-ocr, exported to INT8 ONNX (dialogue and sound effects).
-
-The earlier dialogue-only export of kha-white-mangaocr-quantize.ipynb is kept
-as models/*_quantized_old.onnx.
-"""
 import os
 import re
 import unicodedata
@@ -12,25 +7,26 @@ from threading import Lock
 import numpy as np
 from PIL import Image
 
+from app.ml.manga_pdf import model_scale, open_pdf, render_page, scale_box
+
 MODEL_DIR = Path(os.getenv("OCR_MODEL_DIR", Path(__file__).resolve().parents[2] / "models"))
 ENCODER_PATH = MODEL_DIR / "encoder_model_quantized.onnx"
 DECODER_PATH = MODEL_DIR / "decoder_model_quantized.onnx"
 BASE_MODEL = "kha-white/manga-ocr-base"
 IMAGE_SIZE = 224
-# 2 beams read the test page identically to the 4 of manga-ocr's config
-# (18/18 texts) at about half the decoding time.
 NUM_BEAMS = 2
 MAX_LENGTH = 300
 LENGTH_PENALTY = 2.0
 NO_REPEAT_NGRAM_SIZE = 3
 CROP_PAD = 10
 BATCH_SIZE = 16
-# The default thread pool is about 3x slower on hybrid P/E-core laptop CPUs.
 CPU_THREADS = 4
-# The model is dynamically INT8-quantized for the CPU: on onnxruntime's CUDA
-# provider its integer ops fall back to the CPU with hundreds of GPU/CPU
-# copies, which measured slower than the CPU alone, so it always runs there.
+# INT8 ops are not supported by the CUDA provider, so the OCR always runs on the CPU.
 PROVIDERS = ["CPUExecutionProvider"]
+TRANSLATE_ONOMATOPOEIA = True
+# Below these thresholds a detected sound effect is often dialogue or a wrong reading.
+SFX_MIN_DETECTION = 0.5
+SFX_MIN_CONFIDENCE = 0.8
 SPECIAL_TOKENS = {"[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"}
 
 _model = None
@@ -39,7 +35,6 @@ _DOTS = re.compile(r"[・.]{2,}")
 
 
 def load_model():
-    """Load both ONNX sessions and the tokenizer vocabulary once per process."""
     global _model
     with _load_lock:
         if _model is None:
@@ -75,11 +70,7 @@ _SOUND_EFFECT_MARKS = re.compile(r"[!?！？.．・…~〜～ー]")
 
 
 def plausible_sound_effect(text):
-    """True for a short kana reading, as hand-drawn sound effects are.
-
-    On a sound effect it misreads, the model sometimes reads nearby dialogue
-    or invents a sentence (kanji, long text).
-    """
+    """True for a short kana reading, as hand-drawn sound effects are."""
     text = "".join(unicodedata.normalize("NFKC", text).split())
     core = _SOUND_EFFECT_MARKS.sub("", text)
     return bool(core) and len(core) <= 6 and bool(_SOUND_EFFECT.match(text))
@@ -111,7 +102,6 @@ def _repeated_ngram_tokens(tokens):
 
 
 def _beam_search(model, hidden):
-    """Beam search with the generation settings of manga-ocr-base; hidden is (1, 197, 768)."""
     beams, finished = [([model["start_id"]], 0.0)], []
     for _ in range(MAX_LENGTH - 1):
         logits = model["decoder"].run(None, {
@@ -129,7 +119,6 @@ def _beam_search(model, hidden):
         for rank, (score, tokens) in enumerate(candidates[:2 * NUM_BEAMS]):
             if tokens[-1] == model["eos_id"]:
                 if rank < NUM_BEAMS:
-                    # generated tokens = everything after the start token, the end token included
                     generated = len(tokens) - 1
                     finished.append((score / max(generated - 1, 1) ** LENGTH_PENALTY, tokens[:-1], score, generated))
             else:
@@ -142,7 +131,6 @@ def _beam_search(model, hidden):
         finished += [(score / max(len(tokens) - 1, 1) ** LENGTH_PENALTY, tokens, score, len(tokens) - 1)
                      for tokens, score in beams]
     _, tokens, score, generated = max(finished, key=lambda hypothesis: hypothesis[0])
-    # mean probability per generated token: low for guesses such as dialogue read into a sound effect
     return tokens, float(np.exp(score / max(generated, 1)))
 
 
@@ -152,11 +140,7 @@ def _decode(model, tokens):
 
 
 def read_texts(images, batch_size=BATCH_SIZE, with_confidence=False):
-    """Japanese text of each tightly cropped text region.
-
-    With `with_confidence`, (text, confidence) pairs, the confidence being the
-    mean probability per generated token (0-1).
-    """
+    """Japanese text of each tightly cropped text region."""
     if not images:
         return []
     model = load_model()
@@ -191,3 +175,27 @@ def read_page(page_image, boxes, pad=CROP_PAD, batch_size=BATCH_SIZE, with_confi
     for index, text in zip(valid, read):
         result[index] = text
     return result
+
+
+def read_page_texts(pdf_bytes, pages):
+    """Fill `ja` of every text, and of the sound effects the OCR reads reliably."""
+    with open_pdf(pdf_bytes) as document:
+        for page, layout in zip(document, pages):
+            texts = layout["texts"]
+            effects = [
+                effect for effect in layout["onomatopoeia"]
+                if TRANSLATE_ONOMATOPOEIA and effect["confidence"] >= SFX_MIN_DETECTION
+            ]
+            if not (texts or effects):
+                continue
+            scale = model_scale(page)
+            image = render_page(page, scale)
+            for text, ja in zip(texts, read_page(image, [scale_box(text["bbox"], scale) for text in texts])):
+                text["ja"] = ja
+            readings = read_page(
+                image, [scale_box(effect["bbox"], scale) for effect in effects], pad=0, with_confidence=True)
+            for effect, (reading, confidence) in zip(effects, readings):
+                effect["ocr"] = {"text": reading, "confidence": round(confidence, 3)}
+                accepted = confidence >= SFX_MIN_CONFIDENCE and plausible_sound_effect(reading)
+                effect["ja"] = reading if accepted else None
+    return pages

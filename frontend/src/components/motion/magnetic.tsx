@@ -6,7 +6,7 @@ import { SPRING_MOUSE } from "@/lib/ease";
 import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
 import { cn } from "@/lib/utils";
 
-export interface MagneticProps {
+interface MagneticProps {
   children: ReactNode;
   strength?: number;
   className?: string;
@@ -16,7 +16,6 @@ export function Magnetic({ children, strength = 0.35, className }: MagneticProps
   const ref = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
   const canHover = useHoverCapable();
-  // Decorative cursor-follow: skip on touch (phantom hover) and reduced motion.
   const enabled = !reduce && canHover;
   const x = useMotionValue(0);
   const y = useMotionValue(0);

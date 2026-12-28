@@ -1,1 +1,1 @@
-"""Model definitions for the manga translation pipeline."""
+"""Manga translation pipeline: one module per stage, chained in pipeline.py."""

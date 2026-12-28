@@ -1,5 +1,4 @@
 "use client";
-// Started from beui.dev/components/blocks/signup-form.
 
 import { Eye, EyeOff, Lock, Mail, User } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -12,58 +11,25 @@ import {
   useState,
 } from "react";
 import { useCopy } from "@/components/language-provider";
-import { StatefulButton } from "@/components/motion/button";
+import { type ButtonState, StatefulButton } from "@/components/motion/stateful-button";
 import { Input } from "@/components/motion/input";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
 import type { Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
 
-export type SignUpStatus = "idle" | "loading" | "success" | "error";
-
-export type SignUpValues = {
+type SignUpValues = {
   name: string;
   email: string;
   password: string;
   confirmPassword: string;
-  terms: boolean;
 };
 
-export type SignUpErrors = Partial<Record<keyof SignUpValues, string>>;
+type SignUpErrors = Partial<Record<keyof SignUpValues, string>>;
 
-export type SignUpFormClassNames = {
-  root?: string;
-  header?: string;
-  title?: string;
-  description?: string;
-  fields?: string;
-  strength?: string;
-  terms?: string;
-  submit?: string;
-  footer?: string;
-};
-
-export interface SignUpFormProps {
-  /** Controlled values. Omit for uncontrolled. */
-  values?: SignUpValues;
-  defaultValues?: Partial<SignUpValues>;
-  onValuesChange?: (values: SignUpValues) => void;
-  /** Called with valid values only. Return a promise to drive the button state. */
-  onSubmit?: (values: SignUpValues) => void | Promise<void>;
-  /** Replace the built-in rules — return a message per invalid field. */
-  validate?: (values: SignUpValues) => SignUpErrors;
-  /** Controlled submit state. Omit to let the form track it. */
-  status?: SignUpStatus;
-  /** Form-level failure message, shown above the submit button. */
+interface SignUpFormProps {
+  onSubmit: (values: SignUpValues) => Promise<void>;
   errorMessage?: string;
-  /** Heading, description and button label default to the dictionary's. */
-  title?: ReactNode;
-  description?: ReactNode;
-  submitLabel?: string;
-  footer?: ReactNode;
-  /** Show the password strength meter. */
-  strengthMeter?: boolean;
-  className?: string;
-  classNames?: SignUpFormClassNames;
+  footer: ReactNode;
 }
 
 const EMPTY_VALUES: SignUpValues = {
@@ -71,11 +37,8 @@ const EMPTY_VALUES: SignUpValues = {
   email: "",
   password: "",
   confirmPassword: "",
-  terms: false,
 };
 
-// Deliberately permissive. Full RFC 5322 matching is impractical in a regex and
-// rejects addresses that deliver fine; the only real check is sending mail.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -88,14 +51,7 @@ const STRENGTH_COLORS = [
   "bg-(--color-success)",
 ] as const;
 
-/**
- * Length-weighted strength score, 0-4. NIST SP 800-63B advises against
- * composition requirements and treats length as the dominant factor, so extra
- * character classes only nudge the score — they can't rescue a short password.
- * This is a heuristic for feedback, not entropy estimation; pair it with a
- * breach-list check server-side for anything real.
- */
-export function passwordStrength(password: string): number {
+function passwordStrength(password: string): number {
   if (password.length < MIN_PASSWORD_LENGTH) return 0;
 
   let score = 1;
@@ -110,7 +66,7 @@ export function passwordStrength(password: string): number {
   return Math.min(score, 4);
 }
 
-function defaultValidate(values: SignUpValues, text: Copy["auth"]): SignUpErrors {
+function validate(values: SignUpValues, text: Copy["auth"]): SignUpErrors {
   const errors: SignUpErrors = {};
 
   if (!values.name.trim()) {
@@ -138,84 +94,41 @@ function defaultValidate(values: SignUpValues, text: Copy["auth"]): SignUpErrors
   return errors;
 }
 
-export function SignUpForm({
-  values: valuesProp,
-  defaultValues,
-  onValuesChange,
-  onSubmit,
-  validate,
-  status: statusProp,
-  errorMessage,
-  title,
-  description,
-  submitLabel,
-  footer,
-  strengthMeter = true,
-  className,
-  classNames,
-}: SignUpFormProps) {
+export function SignUpForm({ onSubmit, errorMessage, footer }: SignUpFormProps) {
   const reduce = useReducedMotion();
   const baseId = useId();
   const copy = useCopy();
   const text = copy.auth;
-  const heading = title ?? text.registerTitle;
-  const summary = description ?? text.registerDescription;
 
-  const controlled = valuesProp !== undefined;
-  const [internalValues, setInternalValues] = useState<SignUpValues>({
-    ...EMPTY_VALUES,
-    ...defaultValues,
-  });
-  const values = controlled ? valuesProp : internalValues;
-
-  const [internalStatus, setInternalStatus] = useState<SignUpStatus>("idle");
-  const status = statusProp ?? internalStatus;
-
+  const [values, setValues] = useState<SignUpValues>(EMPTY_VALUES);
+  const [status, setStatus] = useState<ButtonState>("idle");
   const [revealPassword, setRevealPassword] = useState(false);
 
-  // "Reward early, punish late": errors are computed on every change, but a
-  // field only *shows* its error once it has been blurred (or submit touched
-  // everything). So a first entry is never flagged mid-typing, while a field
-  // already in error clears the moment it becomes valid.
   const [touched, setTouched] = useState<Partial<Record<keyof SignUpValues, boolean>>>(
     {},
   );
 
-  const errors = useMemo(
-    () => (validate ? validate(values) : defaultValidate(values, text)),
-    [values, validate, text],
-  );
+  const errors = useMemo(() => validate(values, text), [values, text]);
 
-  const setValue = useCallback(
-    <K extends keyof SignUpValues>(key: K, next: SignUpValues[K]) => {
-      const nextValues = { ...values, [key]: next };
-      if (!controlled) {
-        setInternalValues(nextValues);
-        if (statusProp === undefined) {
-          setInternalStatus((current) =>
-            current === "success" || current === "error" ? "idle" : current,
-          );
-        }
-      }
-      onValuesChange?.(nextValues);
-    },
-    [controlled, onValuesChange, statusProp, values],
-  );
+  const setValue = (key: keyof SignUpValues, next: string) => {
+    setValues((current) => ({ ...current, [key]: next }));
+    setStatus((current) =>
+      current === "success" || current === "error" ? "idle" : current,
+    );
+  };
 
   const touch = useCallback((key: keyof SignUpValues) => {
     setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
   }, []);
 
-  /** Error to render for a field — hidden until the field has been touched. */
   const shownError = (key: keyof SignUpValues) =>
     touched[key] ? errors[key] : undefined;
 
-  /** Success check draws only once a touched field is non-empty and valid. */
   const isValid = (key: keyof SignUpValues) =>
     Boolean(touched[key]) && !errors[key] && Boolean(values[key]);
 
   const strength = passwordStrength(values.password);
-  const showStrength = strengthMeter && values.password.length > 0;
+  const showStrength = values.password.length > 0;
   const isSubmitting = status === "loading";
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -226,18 +139,15 @@ export function SignUpForm({
       email: true,
       password: true,
       confirmPassword: true,
-      terms: true,
     });
 
     if (Object.keys(errors).length > 0) return;
-    if (!onSubmit) return;
-
-    if (statusProp === undefined) setInternalStatus("loading");
+    setStatus("loading");
     try {
       await onSubmit(values);
-      if (statusProp === undefined) setInternalStatus("success");
+      setStatus("success");
     } catch {
-      if (statusProp === undefined) setInternalStatus("error");
+      setStatus("error");
     }
   };
 
@@ -247,33 +157,14 @@ export function SignUpForm({
     <form
       noValidate
       onSubmit={handleSubmit}
-      className={cn(
-        "panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7",
-        className,
-        classNames?.root,
-      )}
+      className="panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7"
     >
-      {heading || summary ? (
-        <div className={cn("flex flex-col gap-2", classNames?.header)}>
-          {heading ? (
-            <h1 className={cn("lettering text-2xl text-foreground", classNames?.title)}>
-              {heading}
-            </h1>
-          ) : null}
-          {summary ? (
-            <p
-              className={cn(
-                "text-sm leading-6 text-muted-foreground",
-                classNames?.description,
-              )}
-            >
-              {summary}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="flex flex-col gap-2">
+        <h1 className="lettering text-2xl text-foreground">{text.registerTitle}</h1>
+        <p className="text-sm leading-6 text-muted-foreground">{text.registerDescription}</p>
+      </div>
 
-      <div className={cn("flex flex-col gap-1", classNames?.fields)}>
+      <div className="flex flex-col gap-1">
         <Input
           label={text.name}
           autoComplete="username"
@@ -338,7 +229,7 @@ export function SignUpForm({
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
                 transition={{ duration: 0.18, ease: EASE_OUT }}
-                className={cn("flex flex-col gap-1.5", classNames?.strength)}
+                className="flex flex-col gap-1.5"
               >
                 <div className="flex gap-1" aria-hidden>
                   {[0, 1, 2, 3].map((index) => (
@@ -346,8 +237,6 @@ export function SignUpForm({
                       key={index}
                       className="h-1.5 flex-1 overflow-hidden bg-muted-foreground/20"
                     >
-                      {/* scaleX rather than width — transforms only, per the
-                          motion conventions, and it keeps the bar off layout. */}
                       <motion.span
                         initial={false}
                         animate={{ scaleX: index < strength ? 1 : 0 }}
@@ -405,27 +294,19 @@ export function SignUpForm({
 
       <StatefulButton
         type="submit"
-        size="lg"
         state={status}
         loadingText={text.creatingAccount}
         successText={text.accountCreated}
         errorText={copy.common.tryAgain}
         aria-describedby={errorMessage ? formErrorId : undefined}
-        className={cn("w-full", classNames?.submit)}
+        className="w-full"
       >
-        {submitLabel ?? text.registerSubmit}
+        {text.registerSubmit}
       </StatefulButton>
 
-      {footer ? (
-        <div
-          className={cn(
-            "border-t border-border pt-4 text-sm text-muted-foreground",
-            classNames?.footer,
-          )}
-        >
-          {footer}
-        </div>
-      ) : null}
+      <div className="border-t border-border pt-4 text-sm text-muted-foreground">
+        {footer}
+      </div>
     </form>
   );
 }

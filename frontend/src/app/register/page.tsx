@@ -30,7 +30,6 @@ export default function RegisterPage() {
     <main className="flex flex-1 items-center justify-center px-4 py-12">
       <SignUpForm
         key={formKey}
-        strengthMeter={true}
         errorMessage={
           failure ? localizeError(failure, language, text.registerFailed) : undefined
         }

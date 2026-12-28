@@ -43,7 +43,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     window.dispatchEvent(new Event("kai-language-change"));
   }, []);
 
-  // Screen readers and the browser's own translate prompt read this.
   useEffect(() => {
     document.documentElement.lang = language === "ID" ? "id" : "en";
   }, [language]);
@@ -68,7 +67,6 @@ export function useLanguage() {
   return context;
 }
 
-/** The interface text in the current language. */
 export function useCopy(): Copy {
   return translateCopy[useLanguage().language];
 }

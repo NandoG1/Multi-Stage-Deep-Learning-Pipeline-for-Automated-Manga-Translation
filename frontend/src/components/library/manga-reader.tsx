@@ -39,7 +39,6 @@ import { useLanguage } from "@/components/language-provider";
 import { localizeError, type Copy } from "@/lib/translate-copy";
 import { cn } from "@/lib/utils";
 
-/** The reader's words; they live in translate-copy.ts with the rest. */
 export type MangaReaderLabels = Copy["reader"];
 
 type ReaderMode = "page" | "continuous";
@@ -49,10 +48,8 @@ type Side = "left" | "right";
 type SettingsTab = "general" | "filter";
 type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "lighten" | "darken";
 
-/** How the pages are recoloured. Nothing here touches the stored manga. */
 type PageFilter = {
   customBrightness: boolean;
-  /** Percent; 100 leaves the page as it is. */
   brightness: number;
   grayscale: boolean;
   inverted: boolean;
@@ -60,13 +57,10 @@ type PageFilter = {
   red: number;
   green: number;
   blue: number;
-  /** Percent of the colour laid over the page. */
   intensity: number;
   blend: BlendMode;
 };
 
-// The colour starts as a warm tint, the usual choice for reading at night.
-// Every number sits on one of its slider's snap stops.
 const DEFAULT_FILTER: PageFilter = {
   customBrightness: false,
   brightness: 100,
@@ -91,18 +85,13 @@ const BLEND_MODES = [
 
 const COLOR_CHANNELS = ["red", "green", "blue"] as const;
 
-/** Share of the page area on each side that turns the page when clicked. */
 const EDGE_ZONE = 0.22;
 const MIN_ZOOM = 50;
 const MAX_ZOOM = 200;
-/** Pointer travel (px) after which a press counts as a pan, not a click. */
 const PAN_THRESHOLD = 4;
-/** Distance (px) one press of the up or down arrow scrolls the pages. */
 const KEY_SCROLL_STEP = 120;
-/** Distance (px) per repeat while an arrow is held; smaller, as repeats come fast. */
 const KEY_SCROLL_REPEAT = 40;
 
-/** Phones read a portrait page best at full width. */
 function initialFit(): FitMode {
   return typeof window !== "undefined" &&
     window.matchMedia("(max-width: 639px)").matches
@@ -165,20 +154,13 @@ export function MangaReader({
   title: string;
   pageCount: number | null;
   page: number;
-  /** Returns the image for one page. Keep it stable (useCallback). */
   loadPageImage: (pageNumber: number) => Promise<Blob>;
   labels: MangaReaderLabels;
   onPageChange: (page: number) => void;
-  /** Shows a close button in the toolbar when provided. */
   onClose?: () => void;
   onDetails?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
-  /**
-   * "global" listens to arrow keys anywhere (the reader owns the screen, as in
-   * a modal). "focus" only listens while focus is inside the reader, for a
-   * reader embedded in a page.
-   */
   keyboardScope?: "global" | "focus";
   className?: string;
 }) {
@@ -186,9 +168,6 @@ export function MangaReader({
   const totalPages = Math.max(1, pageCount ?? 1);
   const stageRef = useRef<HTMLDivElement>(null);
   const pageFrameRef = useRef<HTMLDivElement>(null);
-  // State instead of a ref: the scroll area remounts when the in-page
-  // fullscreen fallback moves the reader into a portal, and the observers
-  // below must follow the new node.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const loadedRef = useRef(new Map<number, string>());
   const pendingRef = useRef(new Set<number>());
@@ -198,8 +177,6 @@ export function MangaReader({
   const continuousTargetRef = useRef<number | null>(null);
   const navigationLockRef = useRef(false);
   const zoomRef = useRef(100);
-  // Where to keep the view after a zoom: a point of the content (as a share
-  // of the scroll size) and where it sat in the view.
   const zoomAnchorRef = useRef<{ rx: number; ry: number; ox: number; oy: number } | null>(null);
   const panRef = useRef<{
     id: number;
@@ -211,7 +188,6 @@ export function MangaReader({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const pinchedRef = useRef(false);
-  // Where the current page sat in the view before the page spacing changed.
   const gapAnchorRef = useRef<{ page: number; offset: number } | null>(null);
   const [mode, setMode] = useState<ReaderMode>("page");
   const [direction, setDirection] = useState<ReadingDirection>("rtl");
@@ -289,12 +265,10 @@ export function MangaReader({
     [labels.pageLoadError, language, loadPageImage, setLoading, totalPages],
   );
 
-  // Load the current page, then the next one so turning feels instant.
   useEffect(() => {
     void loadPage(page).then(() => loadPage(page + 1));
   }, [loadPage, page]);
 
-  /** Scrolls only the reader, never the page around it. */
   const scrollToPage = useCallback(
     (pageNumber: number, behavior: ScrollBehavior) => {
       if (!viewport) return;
@@ -308,16 +282,12 @@ export function MangaReader({
         viewport.scrollTop;
       const reachableTop = Math.min(top, viewport.scrollHeight - viewport.clientHeight);
       if (Math.abs(reachableTop - viewport.scrollTop) < 1) return;
-      // Keep scroll tracking from overwriting the chosen page mid-scroll.
       navigationLockRef.current = true;
       viewport.scrollTo({ top, behavior });
     },
     [viewport],
   );
 
-  // Continuous mode: load pages as they come near, and treat the page under
-  // the upper third of the view as the current one. Zoomed out, several short
-  // pages fit at once, so how much of a page is visible can't decide it.
   useEffect(() => {
     if (mode !== "continuous" || !viewport) return;
     const sections = Array.from(
@@ -338,7 +308,6 @@ export function MangaReader({
     let settleTimer = 0;
     const track = () => {
       frame = 0;
-      // A jump from the slider or buttons owns the page until it settles.
       if (navigationLockRef.current) return;
       const atBottom =
         viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2;
@@ -375,8 +344,6 @@ export function MangaReader({
     };
   }, [loadPage, mode, onPageChange, totalPages, viewport]);
 
-  // After switching to continuous mode (or remounting the scroll area), jump
-  // back to the page that was open.
   useEffect(() => {
     if (mode !== "continuous" || !viewport) return;
     const frame = requestAnimationFrame(() => {
@@ -450,7 +417,6 @@ export function MangaReader({
     return () => observer.disconnect();
   }, [viewport]);
 
-  // A new page starts at its top (and at its right edge when reading right to left).
   useEffect(() => {
     if (mode !== "page" || !viewport) return;
     viewport.scrollTo({
@@ -477,8 +443,6 @@ export function MangaReader({
     setPageGap(next);
   };
 
-  // Adding or removing the gaps moves every later page; scroll so the page
-  // being read stays exactly where it was.
   useLayoutEffect(() => {
     const anchor = gapAnchorRef.current;
     if (!anchor || !viewport) return;
@@ -487,10 +451,6 @@ export function MangaReader({
     if (offset !== null) viewport.scrollTop += offset - anchor.offset;
   }, [pageGap, pageOffsetInView, viewport]);
 
-  /**
-   * Zooms while keeping one point still: the given screen point (cursor or
-   * pinch centre), or the middle of the view.
-   */
   const changeZoom = useCallback(
     (value: number, anchor?: { x: number; y: number }) => {
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
@@ -512,7 +472,6 @@ export function MangaReader({
     [viewport],
   );
 
-  // After the zoomed layout is in, scroll so the anchor point is back where it was.
   useLayoutEffect(() => {
     const anchor = zoomAnchorRef.current;
     if (!anchor || !viewport) return;
@@ -572,8 +531,6 @@ export function MangaReader({
     };
   }, [changeZoom, viewport]);
 
-  // Drag with the mouse to move around a page that is bigger than the view.
-  // Touch already pans natively.
   const panHandlers = {
     onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.pointerType !== "mouse" || event.button !== 0 || !viewport) return;
@@ -654,7 +611,6 @@ export function MangaReader({
     [doublePage, firstPageOffset, mode, navigateTo, page],
   );
 
-  /** True when the keyboard currently belongs to this reader. */
   const ownsKeyboard = useCallback(() => {
     if (keyboardScope === "global" || fullscreen) return true;
     const stage = stageRef.current;
@@ -663,7 +619,6 @@ export function MangaReader({
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
-      // A focused control (the page slider, a text field) handles its own keys.
       if (event.defaultPrevented) return;
       if (
         event.target instanceof HTMLElement &&
@@ -688,16 +643,12 @@ export function MangaReader({
         ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key) &&
         !event.ctrlKey && !event.metaKey && !event.altKey
       ) {
-        // Up and down move through the pages wherever the focus is, so
-        // continuous scroll reads from the keyboard without clicking the
-        // pages first. They also move a single page that is taller than the view.
         if (!viewport || viewport.scrollHeight <= viewport.clientHeight + 1) return;
         event.preventDefault();
         const sign = event.key === "ArrowDown" || event.key === "PageDown" ? 1 : -1;
         const distance = event.key.startsWith("Page")
           ? viewport.clientHeight * 0.9
           : event.repeat ? KEY_SCROLL_REPEAT : KEY_SCROLL_STEP;
-        // A held key repeats faster than a smooth scroll can finish.
         viewport.scrollBy({
           top: sign * distance,
           behavior: event.repeat ? "auto" : "smooth",
@@ -743,14 +694,12 @@ export function MangaReader({
         await stage.requestFullscreen();
         return;
       } catch {
-        // Fall through to the in-page fallback.
       }
     }
     continuousTargetRef.current = activePageRef.current;
     setPseudoFullscreen(true);
   };
 
-  /** Runs a toolbar action that opens a dialog, which fullscreen would hide. */
   const runAction = (action: () => void) => {
     exitFullscreen();
     action();
@@ -771,8 +720,6 @@ export function MangaReader({
   const filterChanged = (Object.keys(DEFAULT_FILTER) as (keyof PageFilter)[]).some(
     (key) => filter[key] !== DEFAULT_FILTER[key],
   );
-  // Grayscale and inversion recolour the page itself. The colour filter is a
-  // sheet laid over it, and brightness dims or lifts the result of both.
   const inkFilter =
     [filter.grayscale && "grayscale(1)", filter.inverted && "invert(1)"]
       .filter(Boolean)
@@ -790,8 +737,6 @@ export function MangaReader({
     const src = imageUrls[pageNumber];
     if (src) {
       return (
-        // isolate: the colour sheet blends with this page only, never with
-        // the dark stage behind it.
         <div
           className="relative isolate shrink-0 select-none"
           style={{ ...imageStyle, filter: brightnessFilter }}
@@ -880,13 +825,10 @@ export function MangaReader({
       : Math.max(1, usableHeight * (zoom / 100));
     return { width, height };
   };
-  // Wider than the view (zoomed, or a wide spread): let touch pan sideways
-  // instead of treating a sideways swipe as a page turn.
   const spreadWidth =
     visiblePages.reduce((sum, pageNumber) => sum + getPageSize(pageNumber).width, 0) +
     (visiblePages.length - 1) * 4;
   const spreadHeight = Math.max(...visiblePages.map((pageNumber) => getPageSize(pageNumber).height));
-  // viewportSize is the content box, so anything bigger than it overflows.
   const canPanX = mode === "page" && spreadWidth > viewportSize.width + 0.5;
   const pageOverflows = canPanX || spreadHeight > viewportSize.height + 0.5;
   const panCursor = panning ? "grabbing" : undefined;
@@ -1237,10 +1179,7 @@ export function MangaReader({
             tabIndex={0}
             aria-label={`${labels.page} ${page} ${labels.of} ${totalPages}`}
             className={cn(
-              // overscroll-contain keeps the page behind from scrolling once
-              // the reader reaches an end.
               "flex min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70 sm:p-4",
-              // Pinch is handled by the reader (it zooms the page, not the site).
               canPanX ? "touch-pan-x touch-pan-y" : "touch-pan-y",
             )}
             style={{
@@ -1283,7 +1222,6 @@ export function MangaReader({
             onTouchEnd={(event) => {
               const startX = touchStartXRef.current;
               touchStartXRef.current = null;
-              // No page turn while panning a zoomed page or after a pinch.
               if (
                 canPanX ||
                 pinchedRef.current ||
@@ -1368,10 +1306,6 @@ export function MangaReader({
             onPointerUp={panHandlers.onPointerUp}
             onPointerCancel={panHandlers.onPointerUp}
           >
-            {/* w-max + auto margins: zoomed pages stay reachable on both
-                sides. Each page is exactly its own size, so zooming out
-                brings pages closer instead of leaving holes. The small gap
-                between them is the reader's choice. */}
             <div className={cn("flex w-max min-w-full flex-col", pageGap && "gap-2 py-2")}>
               {Array.from({ length: totalPages }, (_, index) => {
                 const pageNumber = index + 1;
@@ -1407,8 +1341,6 @@ export function MangaReader({
             <ChevronLeft />
           </Button>
           <div className="min-w-0 flex-1">
-            {/* Right to left mirrors the slider: page 1 sits at the right and
-                the fill grows leftwards, while the numbers stay true. */}
             <InlineSlider
               key={direction}
               label={labels.page}
@@ -1456,7 +1388,6 @@ function ControlGroup({
   );
 }
 
-/** A slider that sits as one row inside a settings box. */
 function FilterSlider({
   label,
   value,

@@ -1,18 +1,13 @@
 import { snapSliderValue } from "@/lib/hooks/use-slider";
 
-// Shared geometry for the inline sliders, so the horizontal and vertical
-// versions keep the same stops, insets and feel.
-export const STOP_COUNT = 10;
+const STOP_COUNT = 10;
 export const HANDLE_START = 8;
 export const HANDLE_END_INSET = 12;
 export const TEXT_INSET = 20;
-// Bouncy grab and release feedback for the thumb.
 export const SPRING_BOUNCY = { type: "spring", stiffness: 500, damping: 14, mass: 0.7 } as const;
 
-/** A snap stop: a value and its position along the track, in px. */
 export type Stop = { value: number; pos: number };
 
-/** Interpolates between stops. `stops` must be sorted ascending by `from`. */
 export function mapBetweenStops(
   stops: Stop[],
   point: number,
@@ -33,10 +28,6 @@ export function nearestStop(stops: Stop[], pos: number) {
   );
 }
 
-/**
- * Evenly spaced stops between `start` and `end`. Returns them sorted by
- * position and by value. With `reverse`, the smallest value sits at `end`.
- */
 export function buildStops({
   min,
   max,

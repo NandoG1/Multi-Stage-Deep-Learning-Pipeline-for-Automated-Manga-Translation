@@ -1,25 +1,20 @@
-"""Speech-balloon segmentation for typesetting.
-
-Model: koharu YOLO26s-seg (Hugging Face mayocream/koharu-yolo26s), fine-tuned from
-ShadowB/Manga109-panel-balloon-text-yolov26-segmentation on the MangaSeg annotations of Manga109
-(classes frame, dialogue_text, balloon, onomatopoeia_text). Only the balloon masks are used: they give
-the typesetter the real balloon shape, also for cloud-shaped, spiky and open balloons and for
-balloons cut by a panel border, where the flood fill on the cleaned page fails.
-
-The weights are loaded from the architecture yaml + safetensors (no pickle). Without the model files
-the typesetter falls back to the flood-fill search (segment_balloons returns None).
-"""
 import json
+import logging
 import os
 from pathlib import Path
 from threading import Lock
 
 import numpy as np
 
+from app.ml.manga_pdf import open_pdf, render_page_gray
+
+logger = logging.getLogger(__name__)
+
 MODEL_DIR = Path(os.getenv("BALLOON_MODEL_DIR", Path(__file__).resolve().parents[2] / "models" / "balloon_seg"))
 IMAGE_SIZE = 1280
 CONFIDENCE = 0.25
 BALLOON_CLASS = "balloon"
+SEGMENT_BALLOONS = True
 
 _model = None
 _load_lock = Lock()
@@ -31,7 +26,6 @@ def available() -> bool:
 
 
 def load_model():
-    """Load the segmentation model once per process."""
     global _model
     with _load_lock:
         if _model is None:
@@ -51,12 +45,28 @@ def load_model():
 def segment_balloons(gray: np.ndarray) -> list[np.ndarray]:
     """Balloon masks (bool, same size as `gray`) of one page image."""
     model = load_model()
+    balloon_ids = [class_id for class_id, name in model.model.names.items() if name == BALLOON_CLASS]
     image = np.ascontiguousarray(np.repeat(gray[:, :, None], 3, axis=2))
     with _infer_lock:
-        result = model.predict(image, imgsz=IMAGE_SIZE, conf=CONFIDENCE, retina_masks=True, verbose=False)[0]
+        result = model.predict(image, imgsz=IMAGE_SIZE, conf=CONFIDENCE, retina_masks=True, classes=balloon_ids,
+                               verbose=False)[0]
     if result.masks is None:
         return []
-    names = result.names
-    masks = result.masks.data.cpu().numpy() > 0.5
-    classes = result.boxes.cls.cpu().numpy().astype(int)
-    return [mask for mask, class_id in zip(masks, classes) if names[class_id] == BALLOON_CLASS]
+    return list(result.masks.data.cpu().numpy() > 0.5)
+
+
+def segment_page_balloons(pdf_bytes, cleaned):
+    """Balloon masks of every page to typeset, found on the original page at the inpainting scale.
+
+    Returns None when switched off or without the model files; the typesetter then uses flood fill.
+    """
+    if not SEGMENT_BALLOONS or not any(entry is not None for entry in cleaned):
+        return None
+    if not available():
+        logger.warning("Balloon segmentation model not found in %s; typesetting uses flood fill.", MODEL_DIR)
+        return None
+    with open_pdf(pdf_bytes) as source:
+        return [
+            None if entry is None else segment_balloons(render_page_gray(page, entry[0]))
+            for page, entry in zip(source, cleaned)
+        ]

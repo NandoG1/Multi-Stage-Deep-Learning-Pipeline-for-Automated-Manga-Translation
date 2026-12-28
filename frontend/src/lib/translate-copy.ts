@@ -38,15 +38,11 @@ const EN = {
     logOut: "Log out",
     account: "Account",
     language: "Language",
-    languageEnglish: "English",
-    languageIndonesian: "Indonesian",
     appearance: "Appearance",
     themeLight: "Light",
     themeDark: "Dark",
     switchToLight: "Switch to light mode",
     switchToDark: "Switch to dark mode",
-    scrollTabsLeft: "Scroll left",
-    scrollTabsRight: "Scroll right",
   },
 
   translate: {
@@ -112,18 +108,10 @@ const EN = {
     added: "File added",
     addedItem: (name: string) => `${name} added`,
     adding: (name: string) => `Adding ${name}`,
-    failed: "Could not add this file",
-    failedItem: (name: string) => `Could not add ${name}`,
-    retry: "Try again",
-    retryItem: (name: string) => `Try ${name} again`,
     preview: "Click to preview",
     previewItem: (name: string) => `Preview ${name}`,
     previewOf: (name: string) => `Preview of ${name}`,
     closePreview: "Close preview",
-    openLink: (name: string) => `Open ${name}`,
-    play: (name: string) => `Play ${name}`,
-    pause: (name: string) => `Pause ${name}`,
-    web: "Web",
   },
 
   status: {
@@ -308,6 +296,9 @@ const EN = {
    */
   server: {
     "Invalid credentials": "The email or password is incorrect.",
+    "Translation job not found or expired.":
+      "The server restarted before the translation was finished. Translate the pages again.",
+    "Translation failed.": "The translation failed. Try again.",
   } as Record<string, string>,
 };
 
@@ -336,15 +327,11 @@ const ID: Copy = {
     logOut: "Keluar",
     account: "Akun",
     language: "Bahasa",
-    languageEnglish: "Inggris",
-    languageIndonesian: "Indonesia",
     appearance: "Tampilan",
     themeLight: "Terang",
     themeDark: "Gelap",
     switchToLight: "Ganti ke mode terang",
     switchToDark: "Ganti ke mode gelap",
-    scrollTabsLeft: "Gulir ke kiri",
-    scrollTabsRight: "Gulir ke kanan",
   },
 
   translate: {
@@ -413,18 +400,10 @@ const ID: Copy = {
     added: "Berkas ditambahkan",
     addedItem: (name) => `${name} ditambahkan`,
     adding: (name) => `Menambahkan ${name}`,
-    failed: "Berkas ini tidak dapat ditambahkan",
-    failedItem: (name) => `${name} tidak dapat ditambahkan`,
-    retry: "Coba lagi",
-    retryItem: (name) => `Coba lagi ${name}`,
     preview: "Klik untuk melihat",
     previewItem: (name) => `Lihat ${name}`,
     previewOf: (name) => `Pratinjau ${name}`,
     closePreview: "Tutup pratinjau",
-    openLink: (name) => `Buka ${name}`,
-    play: (name) => `Putar ${name}`,
-    pause: (name) => `Jeda ${name}`,
-    web: "Web",
   },
 
   status: {
@@ -618,18 +597,19 @@ const ID: Copy = {
       "Nomor halaman ini tidak ada di manga ini.",
     "Upload one PDF or multiple image files, not a combination.":
       "Unggah satu PDF atau beberapa gambar, jangan keduanya sekaligus.",
+    "Unable to process this file. Upload a valid PDF, PNG, or JPG.":
+      "Berkas ini tidak dapat diproses. Unggah PDF, PNG, atau JPG yang valid.",
     "Unable to prepare the manga preview.": "Pratinjau manga tidak dapat disiapkan.",
-    "Unable to compile the uploaded manga images.":
-      "Gambar yang diunggah tidak dapat digabung menjadi manga.",
+    "The translator is busy; please try again in a few minutes.":
+      "Penerjemah sedang sibuk. Coba lagi beberapa menit lagi.",
+    "Translation job not found or expired.":
+      "Server dimulai ulang sebelum terjemahan selesai. Terjemahkan lagi halamannya.",
+    "Translation failed.": "Terjemahan gagal. Coba lagi.",
     "Unable to combine the uploaded manga files.":
       "Berkas yang diunggah tidak dapat digabung.",
     "Title is required": "Masukkan nama manga.",
     "Title cannot be empty": "Masukkan nama manga.",
     "This manga page could not be rendered.": "Halaman manga ini tidak dapat ditampilkan.",
-    "The uploaded images do not contain any pages.":
-      "Gambar yang diunggah tidak berisi halaman.",
-    "The uploaded files do not contain any pages.":
-      "Berkas yang diunggah tidak berisi halaman.",
     "The uploaded file does not contain any pages.":
       "Berkas yang diunggah tidak berisi halaman.",
     "Password-protected PDFs are not supported.":
@@ -648,14 +628,10 @@ const ID: Copy = {
       "Model penerjemah belum tersedia di server.",
     "The translation API's daily quota is used up; try again later.":
       "Kuota harian layanan penerjemah sudah habis. Coba lagi nanti.",
-    "Only PNG, JPG, and JPEG images can be combined.":
-      "Hanya gambar PNG, JPG, dan JPEG yang dapat digabung.",
     "No file uploaded": "Belum ada berkas yang diunggah.",
-    "No file provided": "Belum ada berkas yang diunggah.",
     "File size exceeds the maximum allowed limit of 100 MB.":
       "Ukuran berkas melebihi batas 100 MB.",
     "Choose a PNG or JPG cover image.": "Pilih gambar sampul PNG atau JPG.",
-    "Could not render this page.": "Halaman ini tidak dapat ditampilkan.",
   },
 };
 
@@ -664,11 +640,6 @@ export const translateCopy: Record<Language, Copy> = { EN, ID };
 const REQUEST_FAILED = /^Request failed \((\d+)/;
 const INVALID_FORMAT = /^Invalid file format\./;
 
-/**
- * Turns a thrown error into a message in the reader's language. Server
- * messages arrive in English; known ones are looked up in `server`, the rest
- * are shown as sent so nothing is hidden from the reader.
- */
 export function localizeError(
   error: unknown,
   language: Language,

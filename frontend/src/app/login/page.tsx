@@ -88,14 +88,7 @@ export default function LoginPage() {
           </>
         }
       />
-      <AnimatedToastStack
-        toasts={toasts}
-        onDismiss={dismissToast}
-        position="top-center"
-        placement="fixed"
-        classNames={{ root: "!top-[76px]" }}
-        portal
-      />
+      <AnimatedToastStack toasts={toasts} onDismiss={dismissToast} />
     </main>
   );
 }

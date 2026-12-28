@@ -11,50 +11,21 @@ import {
   useState,
 } from "react";
 import { useCopy } from "@/components/language-provider";
-import { StatefulButton } from "@/components/motion/button";
+import { type ButtonState, StatefulButton } from "@/components/motion/stateful-button";
 import { Input } from "@/components/motion/input";
 import type { Copy } from "@/lib/translate-copy";
-import { cn } from "@/lib/utils";
 
-export type SignInStatus = "idle" | "loading" | "success" | "error";
-
-export type SignInValues = {
+type SignInValues = {
   email: string;
   password: string;
 };
 
-export type SignInErrors = Partial<Record<keyof SignInValues, string>>;
+type SignInErrors = Partial<Record<keyof SignInValues, string>>;
 
-export type SignInFormClassNames = {
-  root?: string;
-  header?: string;
-  title?: string;
-  description?: string;
-  fields?: string;
-  submit?: string;
-  footer?: string;
-};
-
-export interface SignInFormProps {
-  /** Controlled values. Omit for uncontrolled. */
-  values?: SignInValues;
-  defaultValues?: Partial<SignInValues>;
-  onValuesChange?: (values: SignInValues) => void;
-  /** Called with valid values only. Return a promise to drive the button state. */
-  onSubmit?: (values: SignInValues) => void | Promise<void>;
-  /** Replace the built-in rules — return a message per invalid field. */
-  validate?: (values: SignInValues) => SignInErrors;
-  /** Controlled submit state. Omit to let the form track it. */
-  status?: SignInStatus;
-  /** Form-level failure message, shown above the submit button. */
+interface SignInFormProps {
+  onSubmit: (values: SignInValues) => Promise<void>;
   errorMessage?: string;
-  /** Heading, description and button label default to the dictionary's. */
-  title?: ReactNode;
-  description?: ReactNode;
-  submitLabel?: string;
-  footer?: ReactNode;
-  className?: string;
-  classNames?: SignInFormClassNames;
+  footer: ReactNode;
 }
 
 const EMPTY_VALUES: SignInValues = {
@@ -64,7 +35,7 @@ const EMPTY_VALUES: SignInValues = {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function defaultValidate(values: SignInValues, text: Copy["auth"]): SignInErrors {
+function validate(values: SignInValues, text: Copy["auth"]): SignInErrors {
   const errors: SignInErrors = {};
 
   if (!values.email.trim()) {
@@ -80,64 +51,28 @@ function defaultValidate(values: SignInValues, text: Copy["auth"]): SignInErrors
   return errors;
 }
 
-export function SignInForm({
-  values: valuesProp,
-  defaultValues,
-  onValuesChange,
-  onSubmit,
-  validate,
-  status: statusProp,
-  errorMessage,
-  title,
-  description,
-  submitLabel,
-  footer,
-  className,
-  classNames,
-}: SignInFormProps) {
+export function SignInForm({ onSubmit, errorMessage, footer }: SignInFormProps) {
   const reduce = useReducedMotion();
   const baseId = useId();
   const copy = useCopy();
   const text = copy.auth;
-  const heading = title ?? text.loginTitle;
-  const summary = description ?? text.loginDescription;
 
-  const controlled = valuesProp !== undefined;
-  const [internalValues, setInternalValues] = useState<SignInValues>({
-    ...EMPTY_VALUES,
-    ...defaultValues,
-  });
-  const values = controlled ? valuesProp : internalValues;
-
-  const [internalStatus, setInternalStatus] = useState<SignInStatus>("idle");
-  const status = statusProp ?? internalStatus;
-
+  const [values, setValues] = useState<SignInValues>(EMPTY_VALUES);
+  const [status, setStatus] = useState<ButtonState>("idle");
   const [revealPassword, setRevealPassword] = useState(false);
 
   const [touched, setTouched] = useState<Partial<Record<keyof SignInValues, boolean>>>(
     {},
   );
 
-  const errors = useMemo(
-    () => (validate ? validate(values) : defaultValidate(values, text)),
-    [values, validate, text],
-  );
+  const errors = useMemo(() => validate(values, text), [values, text]);
 
-  const setValue = useCallback(
-    <K extends keyof SignInValues>(key: K, next: SignInValues[K]) => {
-      const nextValues = { ...values, [key]: next };
-      if (!controlled) {
-        setInternalValues(nextValues);
-        if (statusProp === undefined) {
-          setInternalStatus((current) =>
-            current === "success" || current === "error" ? "idle" : current,
-          );
-        }
-      }
-      onValuesChange?.(nextValues);
-    },
-    [controlled, onValuesChange, statusProp, values],
-  );
+  const setValue = (key: keyof SignInValues, next: string) => {
+    setValues((current) => ({ ...current, [key]: next }));
+    setStatus((current) =>
+      current === "success" || current === "error" ? "idle" : current,
+    );
+  };
 
   const touch = useCallback((key: keyof SignInValues) => {
     setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
@@ -160,14 +95,12 @@ export function SignInForm({
     });
 
     if (Object.keys(errors).length > 0) return;
-    if (!onSubmit) return;
-
-    if (statusProp === undefined) setInternalStatus("loading");
+    setStatus("loading");
     try {
       await onSubmit(values);
-      if (statusProp === undefined) setInternalStatus("success");
+      setStatus("success");
     } catch {
-      if (statusProp === undefined) setInternalStatus("error");
+      setStatus("error");
     }
   };
 
@@ -177,33 +110,14 @@ export function SignInForm({
     <form
       noValidate
       onSubmit={handleSubmit}
-      className={cn(
-        "panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7",
-        className,
-        classNames?.root,
-      )}
+      className="panel flex w-full max-w-sm flex-col gap-5 p-6 sm:p-7"
     >
-      {heading || summary ? (
-        <div className={cn("flex flex-col gap-2", classNames?.header)}>
-          {heading ? (
-            <h1 className={cn("lettering text-2xl text-foreground", classNames?.title)}>
-              {heading}
-            </h1>
-          ) : null}
-          {summary ? (
-            <p
-              className={cn(
-                "text-sm leading-6 text-muted-foreground",
-                classNames?.description,
-              )}
-            >
-              {summary}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="flex flex-col gap-2">
+        <h1 className="lettering text-2xl text-foreground">{text.loginTitle}</h1>
+        <p className="text-sm leading-6 text-muted-foreground">{text.loginDescription}</p>
+      </div>
 
-      <div className={cn("flex flex-col gap-1", classNames?.fields)}>
+      <div className="flex flex-col gap-1">
         <Input
           label={text.email}
           type="email"
@@ -265,27 +179,19 @@ export function SignInForm({
 
       <StatefulButton
         type="submit"
-        size="lg"
         state={status}
         loadingText={text.loggingIn}
         successText={text.loggedIn}
         errorText={copy.common.tryAgain}
         aria-describedby={errorMessage ? formErrorId : undefined}
-        className={cn("w-full", classNames?.submit)}
+        className="w-full"
       >
-        {submitLabel ?? text.loginSubmit}
+        {text.loginSubmit}
       </StatefulButton>
 
-      {footer ? (
-        <div
-          className={cn(
-            "border-t border-border pt-4 text-sm text-muted-foreground",
-            classNames?.footer,
-          )}
-        >
-          {footer}
-        </div>
-      ) : null}
+      <div className="border-t border-border pt-4 text-sm text-muted-foreground">
+        {footer}
+      </div>
     </form>
   );
 }

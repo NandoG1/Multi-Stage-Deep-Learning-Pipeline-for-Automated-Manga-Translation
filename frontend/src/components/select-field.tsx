@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils";
 
 export type SelectOption = { value: string; label: string };
 
-/** The list inside every dropdown in KAI. */
 export function OptionList({
   value,
   options,
@@ -50,10 +49,6 @@ export function OptionList({
   );
 }
 
-/**
- * The one dropdown used across KAI: a button that opens a list of options in
- * a popover. `label` is shown when `value` matches none of the options.
- */
 export function SelectField({
   value,
   options,

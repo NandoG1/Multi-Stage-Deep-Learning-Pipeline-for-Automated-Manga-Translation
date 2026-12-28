@@ -7,22 +7,16 @@ import { alignText } from "./utils";
 export function SkeletonRows<T>({
   count,
   columns,
-  selectable,
   rowHeight,
-  trailingFiller = true,
 }: {
   count: number;
   columns: TableColumn<T>[];
-  selectable: boolean;
   rowHeight: number;
-  trailingFiller?: boolean;
 }) {
   return (
     <>
       {Array.from({ length: count }, (_, r) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder rows
         <tr key={r} style={{ height: rowHeight }} className="border-border/60 border-b">
-          {selectable ? <td /> : null}
           {columns.map((column) => (
             <td key={column.key} className={cn("px-4", alignText(column.align))}>
               <div
@@ -33,7 +27,6 @@ export function SkeletonRows<T>({
               />
             </td>
           ))}
-          {trailingFiller ? <td aria-hidden /> : null}
         </tr>
       ))}
     </>

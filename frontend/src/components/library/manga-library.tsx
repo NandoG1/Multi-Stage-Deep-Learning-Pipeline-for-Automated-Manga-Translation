@@ -34,10 +34,7 @@ import {
   MorphPopoverContent,
   MorphPopoverTrigger,
 } from "@/components/motion/popover-morph";
-import {
-  CenterMorphModal,
-  CenterMorphModalContent,
-} from "@/components/motion/center-morph-modal";
+import { CenterMorphModal } from "@/components/motion/center-morph-modal";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { Table, type SortState, type TableColumn } from "@/components/motion/table";
 import { MangaReader } from "@/components/library/manga-reader";
@@ -97,7 +94,6 @@ const DEFAULT_SORT_BY: SortField = "title";
 const DEFAULT_SORT_ORDER: SortOrder = "asc";
 const PER_PAGE_OPTIONS = [5, 10, 20, 50];
 const PROGRESS_SAVE_DELAY = 500;
-// Phones get a stacked list instead of the table; tablets get a narrower table.
 const COMPACT_TABLE_QUERY = "(max-width: 767px)";
 const MEDIUM_TABLE_QUERY = "(max-width: 1023px)";
 
@@ -109,10 +105,6 @@ const STATUS_STYLES: Record<MangaStatus, string> = {
   "Dropped": "bg-rose-200 text-rose-950 dark:bg-rose-700 dark:text-white",
 };
 
-/**
- * One width for every status tag in the list views, wide enough for the
- * longest label in either language, so the tags line up down the column.
- */
 const STATUS_TAG_WIDTH = "w-36 max-w-full justify-between";
 
 const MENU_ITEM =
@@ -142,7 +134,6 @@ function Isolate({ children }: { children: ReactNode }) {
   );
 }
 
-/** The status tag doubles as the control that changes it. */
 function StatusPicker({
   status,
   labels,
@@ -197,7 +188,6 @@ function getReadProgress(manga: Manga, labels: Labels) {
     : labels.notStarted;
 }
 
-/** Just the numbers, for the narrow table column. */
 function getReadCount(manga: Manga, labels: Labels) {
   return manga.has_started_reading
     ? `${manga.last_read_page} / ${manga.page_count ?? "?"}`
@@ -245,21 +235,21 @@ function CenterModal({
   }, []);
 
   return (
-    <CenterMorphModal open onOpenChange={handleOpenChange}>
-      <CenterMorphModalContent
-        ariaLabel={title}
-        showCloseButton={showCloseButton}
-        containerClassName={containerClassName}
-        className={cn(
-          "max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-5 sm:p-7",
-          className,
-        )}
-      >
-        {showTitle && title && (
-          <h2 className="mb-5 pr-10 text-lg font-bold leading-snug">{title}</h2>
-        )}
-        {children}
-      </CenterMorphModalContent>
+    <CenterMorphModal
+      open
+      onOpenChange={handleOpenChange}
+      ariaLabel={title}
+      showCloseButton={showCloseButton}
+      containerClassName={containerClassName}
+      className={cn(
+        "max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-5 sm:p-7",
+        className,
+      )}
+    >
+      {showTitle && title && (
+        <h2 className="mb-5 pr-10 text-lg font-bold leading-snug">{title}</h2>
+      )}
+      {children}
     </CenterMorphModal>
   );
 }
@@ -331,7 +321,6 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-/** Screentone stands in for a cover that has not been set. */
 function CoverPlaceholder({ className, iconClassName }: { className?: string; iconClassName?: string }) {
   return (
     <span className={cn("tone grid place-items-center bg-muted", className)}>
@@ -340,7 +329,6 @@ function CoverPlaceholder({ className, iconClassName }: { className?: string; ic
   );
 }
 
-/** The list view on phones: one stacked row per manga, no sideways scrolling. */
 function MangaList({
   mangas,
   labels,
@@ -730,7 +718,6 @@ export function MangaLibrary({
     {
       key: "status",
       header: text.status,
-      // 144px tag + the cell's 32px of padding.
       width: "176px",
       cell: (manga) => (
         <Isolate>
@@ -806,8 +793,6 @@ export function MangaLibrary({
       ),
     },
   ];
-  // Tablets drop the two least important columns so the table fits without
-  // scrolling sideways. Phones use MangaList instead.
   const visibleColumns = mediumTable
     ? columns.filter((column) => !["created_date", "last_read_page"].includes(column.key))
     : columns;
@@ -815,8 +800,6 @@ export function MangaLibrary({
   const hasFilters = Boolean(search || status);
   return (
     <section className="mt-6">
-      {/* Phones: search + view toggle on one row, the two pickers side by side
-          below. From sm up the wrappers dissolve into one wrapping row. */}
       <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="flex min-w-0 items-center gap-2 sm:contents">
           <label className="relative min-w-0 flex-1 sm:w-72 sm:flex-none lg:w-80">
@@ -928,7 +911,7 @@ export function MangaLibrary({
           getRowId={(manga) => String(manga.id)}
           sort={tableSort}
           onSortChange={(next) => {
-            if (!next || !isSortField(next.key)) return;
+            if (!isSortField(next.key)) return;
             setSortBy(next.key);
             setOrder(next.direction);
             setPage(1);
@@ -942,9 +925,6 @@ export function MangaLibrary({
           emptyState={text.noRows}
           className="min-w-full border-2 border-foreground bg-card"
           minColumnWidth={60}
-          // Share the spare width between the columns instead of leaving
-          // an empty block on the right.
-          fillColumns
         />
       ) : (
         <div className={cn("grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4 xl:grid-cols-5", loading && "opacity-60")}>
@@ -968,8 +948,6 @@ export function MangaLibrary({
                   openReader(manga, manga.has_started_reading);
                 }
               }}
-              // A cover is a framed panel with its caption underneath. The
-              // accent bar on the bottom rule marks the one under the pointer.
               className="group relative flex cursor-pointer flex-col border-2 border-foreground bg-card outline-none after:pointer-events-none after:absolute after:-inset-x-0.5 after:-bottom-0.5 after:h-1.5 after:bg-primary after:opacity-0 after:transition-opacity hover:after:opacity-100 focus-within:z-30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:after:opacity-100"
             >
               <div className="relative aspect-[2/3] overflow-hidden border-b-2 border-foreground bg-muted">
@@ -1092,7 +1070,7 @@ export function MangaLibrary({
                 maxFileSize={20 * 1024 * 1024}
                 title={copy.upload.coverTitle}
                 description={copy.upload.coverFormats}
-                classNames={{ dropzone: "min-h-36 py-5" }}
+                dropzoneClassName="min-h-36 py-5"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1154,7 +1132,6 @@ export function MangaLibrary({
           containerClassName="py-0 sm:py-8"
           className="flex h-[calc(100dvh-2rem)] max-w-6xl flex-col p-2 sm:h-[min(calc(100dvh-6rem),1100px)] sm:p-3"
         >
-          {/* The reader draws its own close button in its toolbar row. */}
           <MangaReader
             key={pdfManga.id}
             title={pdfManga.title}

@@ -1,62 +1,39 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type { SortState, TableColumn, TableRow } from "./types";
 import { readSortValue } from "./utils";
 
 export function useColumnSort<T>({
   rows,
   columns,
-  sort: sortProp,
-  defaultSort = null,
+  sort,
   onSortChange,
 }: {
   rows: TableRow<T>[];
   columns: TableColumn<T>[];
-  sort?: SortState | null;
-  defaultSort?: SortState | null;
-  onSortChange?: (sort: SortState | null) => void;
+  sort: SortState | null;
+  onSortChange: (sort: SortState) => void;
 }) {
-  const [internalSort, setInternalSort] = useState<SortState | null>(
-    defaultSort,
-  );
-  const sort = sortProp !== undefined ? sortProp : internalSort;
-
-  const commit = useCallback(
-    (next: SortState | null) => {
-      if (sortProp === undefined) setInternalSort(next);
-      onSortChange?.(next);
-    },
-    [sortProp, onSortChange],
-  );
-
   const toggleSort = useCallback(
     (key: string) => {
-      if (!sort || sort.key !== key) {
-        commit({ key, direction: "asc" });
-      } else {
-        commit({ key, direction: sort.direction === "asc" ? "desc" : "asc" });
-      }
+      const ascending = sort?.key === key && sort.direction === "asc";
+      onSortChange({ key, direction: ascending ? "desc" : "asc" });
     },
-    [sort, commit],
+    [sort, onSortChange],
   );
 
   const sortedRows = useMemo(() => {
-    if (!sort) return rows;
-    const column = columns.find((c) => c.key === sort.key);
-    if (!column) return rows;
-    const copy = [...rows];
-    copy.sort((a, b) => {
+    const column = columns.find((c) => c.key === sort?.key);
+    if (!sort || !column) return rows;
+    return [...rows].sort((a, b) => {
       const av = readSortValue(a.row, column);
       const bv = readSortValue(b.row, column);
-      let cmp: number;
-      if (typeof av === "number" && typeof bv === "number") {
-        cmp = av - bv;
-      } else {
-        cmp = String(av).localeCompare(String(bv));
-      }
+      const cmp =
+        typeof av === "number" && typeof bv === "number"
+          ? av - bv
+          : String(av).localeCompare(String(bv));
       return sort.direction === "asc" ? cmp : -cmp;
     });
-    return copy;
   }, [rows, sort, columns]);
 
-  return { sort, sortedRows, toggleSort };
+  return { sortedRows, toggleSort };
 }

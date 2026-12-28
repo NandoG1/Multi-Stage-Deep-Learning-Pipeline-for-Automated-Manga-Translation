@@ -8,7 +8,6 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Pressable things turn to ink under the pointer, like a stamp.
         default:
           "bg-primary text-primary-foreground hover:bg-foreground hover:text-background disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100",
         outline:
@@ -62,4 +61,4 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+export { Button }
